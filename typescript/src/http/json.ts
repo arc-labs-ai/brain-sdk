@@ -284,11 +284,26 @@ function schemaGenerationId(value: unknown): Uint8Array {
   return bytes;
 }
 
+/** True for a JSON object; `null` and arrays are not objects. */
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// A memory id is a decimal u128 with no leading zeros.
+const MAX_MEMORY_ID = "340282366920938463463374607431768211455";
+
+/** True for a memory id: a decimal u128 with no leading zeros. */
+export function isDecimalMemoryId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(?:0|[1-9][0-9]{0,38})$/.test(value) &&
+    (value.length < MAX_MEMORY_ID.length || value <= MAX_MEMORY_ID)
+  );
+}
+
 function record(value: unknown, field: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return invalidField(field);
-  }
-  return value as Record<string, unknown>;
+  if (!isJsonObject(value)) return invalidField(field);
+  return value;
 }
 
 function clockVariant(value: unknown, field: string): Record<string, unknown> {
@@ -344,13 +359,7 @@ function decodeAssertion(value: unknown): unknown {
 function decodeAssertionId(value: unknown): unknown {
   const id = record(value, "assertionId");
   const { memory_id: memoryId, ordinal } = id;
-  if (
-    typeof memoryId !== "string" ||
-    !/^(?:0|[1-9][0-9]{0,38})$/.test(memoryId) ||
-    BigInt(memoryId) >= 1n << 128n
-  ) {
-    return invalidField("assertionId.memoryId");
-  }
+  if (!isDecimalMemoryId(memoryId)) return invalidField("assertionId.memoryId");
   if (!isU32(ordinal)) return invalidField("assertionId.ordinal");
   const generation = decimalU64(id.generation, "assertionId.generation");
   if (generation === 0n) return invalidField("assertionId.generation");

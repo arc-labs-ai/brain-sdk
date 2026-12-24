@@ -913,9 +913,24 @@ class RecallEntityRef:
     #: user label); ``None`` when no labelled evidence created it.
     kind: str | None
 
+    def __post_init__(self) -> None:
+        _list_string(self.id, "recall entity id")
+        if self.name is not None:
+            _list_string(self.name, "recall entity name")
+        if self.kind is not None:
+            _list_string(self.kind, "recall entity kind")
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallEntityRef:
-        return cls(id=d["id"], name=d["name"], kind=d["kind"])
+        entity = _list_object(d, "recall entity")
+        missing = [key for key in ("id", "name", "kind") if key not in entity]
+        if missing:
+            raise ValueError(f"recall entity is missing {', '.join(missing)}")
+        return cls(id=entity["id"], name=entity["name"], kind=entity["kind"])
+
+
+def _recall_entity(value: object, name: str) -> None:
+    _instance_of(value, RecallEntityRef, name)
 
 
 @dataclass(frozen=True)
@@ -945,6 +960,11 @@ class RecallEntityValue:
 
     entity: RecallEntityRef
     classes: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _recall_entity(self.entity, "recall entity value entity")
+        for class_ in self.classes:
+            _list_string(class_, "recall entity value class")
 
 
 @dataclass(frozen=True)
@@ -986,7 +1006,11 @@ RecallClaimValue = Union[
 def _recall_claim_value(d: dict[str, Any]) -> RecallClaimValue:
     kind = d["type"]
     if kind == "entity":
-        classes = _bounded(list(d["classes"]), MAX_RECALL_VALUE_CLASSES, "classes")
+        classes = _bounded(
+            _json_array(d["classes"], "recall entity value classes"),
+            MAX_RECALL_VALUE_CLASSES,
+            "classes",
+        )
         return RecallEntityValue(RecallEntityRef.from_dict(d["entity"]), tuple(classes))
     if kind == "literal":
         return RecallLiteralValue(d["text"])
@@ -1056,6 +1080,10 @@ class RecallHitClaim:
     event_at_unix_nanos: int | None
     currency: RecallClaimCurrency
     sources: RecallClaimSources
+
+    def __post_init__(self) -> None:
+        if self.holder is not None:
+            _recall_entity(self.holder, "recall claim holder")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallHitClaim:
@@ -1223,6 +1251,11 @@ class RecallUnknownEvidence:
     def __post_init__(self) -> None:
         if type(self.type) is not str:
             raise ValueError("recall set evidence type must be a string")
+        if self.type in ("hit", "quote"):
+            raise ValueError(
+                f"recall set evidence type {self.type!r} is declared; "
+                "use RecallMemberHit or RecallMemberQuote"
+            )
 
 
 RecallMemberEvidence = Union[RecallMemberHit, RecallMemberQuote, RecallUnknownEvidence]
@@ -1294,7 +1327,7 @@ class RecallSet:
     truncation: RecallSetTruncation | None
 
     def __post_init__(self) -> None:
-        _instance_of(self.holder, RecallEntityRef, "recall set holder")
+        _recall_entity(self.holder, "recall set holder")
         if self.truncation is not None:
             _declared_name(RecallSetTruncation, self.truncation, "recall set truncation")
         _tuple_of(self.spans, RecallSetSpan, "recall set spans")
@@ -1347,6 +1380,9 @@ class RecallPathAnchor:
     #: answer reached from it is not certain.
     ambiguous: bool
 
+    def __post_init__(self) -> None:
+        _recall_entity(self.entity, "recall path anchor entity")
+
 
 @dataclass(frozen=True)
 class RecallPathMemory:
@@ -1378,6 +1414,9 @@ class RecallPathEdge:
     #: The first admitted memories citing the claim, in source order; at most
     #: ``MAX_RECALL_EDGE_MEMORIES``, empty for a claim stated directly.
     memories: tuple[RecallPathMemory, ...]
+
+    def __post_init__(self) -> None:
+        _recall_entity(self.from_, "recall path edge from")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallPathEdge:

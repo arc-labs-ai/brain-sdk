@@ -16,6 +16,264 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
+#[macro_use]
+mod object_shape;
+
+// Every response object below decodes from a JSON object only; each derives
+// its field logic with `#[serde(remote = "<Type>")]`.
+object_only! {
+    RecallPremise,
+    RecallPremiseClaim,
+    PremiseBasis,
+    RecallPremiseMemory,
+    HttpReceipt,
+    HttpProviderUsage,
+    HttpSchemaDecl,
+    HttpReceiptOutcome,
+    TraceItem,
+    RecallTraceDiagnostics,
+    RecallTraceScorerPromotion,
+    RecallTraceScore,
+    RecallTraceOccurrence,
+    RecallTraceHop,
+    RecallTraceHopPath,
+    RecallTrace,
+    RecallTraceWalk,
+    RecallTraceWalkDepth,
+    RecallTraceWalkRefusals,
+    RecallTraceWalkStop,
+    RecallTraceWalkPath,
+    RecallTraceRetriever,
+    RecallTraceCandidate,
+    RecallTraceSpaceRead,
+    RecallTraceSpaceTip,
+    RecallTraceFilterChain,
+    RecallTraceRerank,
+    RecallTraceFusion,
+    RecallTraceFusionItem,
+    LaneScore,
+    RecallTraceAssembly,
+    RecallTraceStatementSource,
+    RecallTraceProjectorDrop,
+    RecallTraceResolution,
+    RecallTraceGap,
+    RecallTraceEmbed,
+    EncodeTrace,
+    EncodeTraceStage,
+    EncodeTraceArtifacts,
+    EncodeTraceEntity,
+    EncodeTraceStatement,
+    EncodeTraceRelation,
+    EncodeTraceIndex,
+    EncodeTraceDedup,
+    SourceContext,
+    AudienceMember,
+    Source,
+    SourceAttachment,
+    SourceSegment,
+    CreatedAtFields,
+    TimePoint,
+    MemoryReextractResult,
+    MemoryRestoreResult,
+    MemoryFeedbackResult,
+    MemorySpeaker,
+    MemorySpeakersMeta,
+    MemorySpeakersPage,
+    MemorySupersedeResult,
+    EncodeResult,
+    RecallCell,
+    RecallEdge,
+    RecallClaim,
+    RecallGraph,
+    RecallRelation,
+    ExchangeMember,
+    RecallEntityRef,
+    RecallHitClaim,
+    RecallClaimRelation,
+    RecallClaimValue,
+    RecallClaimSourcesFields,
+    RecallClaimSource,
+    RecallSetFields,
+    RecallSetSpan,
+    RecallSetOccurrences,
+    RecallSetReading,
+    RecallSetMemberFields,
+    RecallMemberEvidence,
+    RecallSetOccurrence,
+    RecallPathFields,
+    RecallPathAnchor,
+    RecallPathEdge,
+    RecallPathMemory,
+    RecallPathCompletion,
+    MemoryResult,
+    RecallResult,
+    ForgetResult,
+    LinkResult,
+    UnlinkResult,
+    PlanStep,
+    PlanResult,
+    InferenceStep,
+    ReasonResult,
+    Permissions,
+    Whoami,
+    Capabilities,
+    MemoryLifecycle,
+    MemoryPipelineSummary,
+    MemoryRowCounts,
+    MemoryListItem,
+    MemorySource,
+    MemoryTotal,
+    MemoryListMeta,
+    MemoryListPage,
+    MemoryDetail,
+    MemoryPipelineDetail,
+    MemoryPipelineStageRecord,
+    MemoryPipelineStageState,
+    MemoryHistoryPage,
+    MemoryHistoryEntry,
+    MemoryHistoryMeta,
+    MemoryRelatedPage,
+    MemoryRelatedMeta,
+    MemoryRelatedGroup,
+    MemoryRelatedItem,
+    SimilarItem,
+    SimilarMeta,
+    SimilarPage,
+    StageRecord,
+    StageKeywordField,
+    StageGraphNode,
+    StageGraph,
+    StageArtifact,
+    MemoryInspect,
+    MemoryInspectSections,
+    InspectSection<T>,
+    InspectStatement,
+    InspectEntity,
+    InspectRelation,
+    InspectIndex,
+    InspectIndexHolds,
+    AssertionId,
+    TimeBound,
+    TimeAnchor,
+    PromotedAssertion,
+    PromotedTime,
+    AssertionTime,
+    AssertionFiller,
+    AssertionValue,
+    Quantity,
+    QuantityValue,
+    QuantityOf,
+    QuantityReference,
+    AssertionFallback,
+    Attribution,
+    AttributionAgent,
+    AssertionLink,
+    AssertionInspectRow,
+    AssertionInspectView,
+    InspectPageFields<T>,
+    DerivationReceiptView<Detect,
+    Compose,
+    Admit>,
+    AdmissionDisposition,
+    AdmitReceiptRowView,
+    AdmitReceiptView<Outcomes,
+    Downgrades,
+    Diagnostics>,
+    MemoryEdge,
+    EntityDetail,
+    ListEntitiesResult,
+    CreateEntityResult,
+    ResolveEntityResult,
+    TraversalStep,
+    TraversalPath,
+    TraversalNode,
+    TraverseResult,
+    RelationIdentity,
+    OpenRelationLabel,
+    RelationEvidence,
+    RelationSource,
+    RelationDetail,
+    RelationRecord,
+    ListRelationsResult,
+    StatementValue,
+    StatementObject,
+    StatementDetail,
+    ListStatementsResult,
+    GraphNode,
+    GraphStatement,
+    GraphEdgeFields,
+    GraphEdgeLabelFields,
+    SpaceProvision,
+    SpaceSummary,
+    ListSpacesMeta,
+    ListSpacesResult,
+    SpaceErased,
+    SpaceState,
+    SpaceStatus,
+    SchemaRederivationStatus,
+    SpaceStatusFailure,
+    Known<T>,
+    Count,
+    SpaceCounts,
+    MemoryKindCounts,
+    StoreClassBytes,
+    SessionProvision,
+    SessionDetail,
+    SessionSummary,
+    ListSessionsMeta,
+    ListSessionsResult,
+    SessionErased,
+    MergeEntitiesResult,
+    UnmergeEntityResult,
+    TombstoneResult,
+    CreateStatementResult,
+    SupersedeStatementResult,
+    RetractStatementResult,
+    StatementHistoryResult,
+    CreateRelationResult,
+    SupersedeRelationResult,
+    SchemaVersion,
+    ListSchemasResult,
+    Extractor,
+    ListExtractorsMeta,
+    ListExtractorsResult,
+    EntityType,
+    ListEntityTypesMeta,
+    ListEntityTypesResult,
+    DropSchemaResult,
+    MaterializeProceduralResult,
+    QueryExplainResult,
+    QueryTraceResult,
+    LlmCredential,
+    LlmProviderDefaults,
+    PutLlmCredentialResult,
+    LlmCredentialDeleted,
+    LlmCredentialCheck,
+    GraphEvent,
+    EdgeEvent,
+    StageEvent,
+    LifecycleEvent,
+    LifecycleState,
+    LaggedEvent,
+    SupersededEvent,
+    RestoredEvent,
+    ForgottenEvent,
+    SubscriptionEvent,
+    SubscriptionClosed,
+}
+
+remote_serialize! {
+    SourceContext,
+    AudienceMember,
+    Source,
+    SourceAttachment,
+    SourceSegment,
+    TimePoint,
+    RecallCell,
+    StatementValue,
+    StatementObject,
+}
+
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AgentKindWire,
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
@@ -277,6 +535,7 @@ pub enum Relevance {
 /// judged by entity id against the subjects of the matching facts, with the
 /// claims and memories the judgement rests on.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPremise")]
 pub struct RecallPremise {
     pub state: PremiseState,
     /// The entity ids the query names, as the recall resolved them.
@@ -367,6 +626,7 @@ pub enum PremiseUnknownReason {
 
 /// One claim a premise judgement rests on.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPremiseClaim")]
 pub struct RecallPremiseClaim {
     /// The statement id.
     pub statement: String,
@@ -380,6 +640,7 @@ pub struct RecallPremiseClaim {
 /// How a premise claim's subject was decided, as the memory's assertion
 /// records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "PremiseBasis")]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum PremiseBasis {
     /// The source context declares the agent the subject's words denote.
@@ -396,6 +657,7 @@ pub enum PremiseBasis {
 
 /// One memory a premise judgement read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPremiseMemory")]
 pub struct RecallPremiseMemory {
     /// Decimal memory id.
     pub memory: String,
@@ -669,6 +931,7 @@ pub enum SchemaDeclKind {
 /// which operation ran, where its time went, what it read and wrote, and how
 /// it ended. The identity it ran under is not repeated; `whoami` reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "HttpReceipt")]
 pub struct HttpReceipt {
     /// The operation, by name (`encode`, `recall`, ...); `unknown` for one the
     /// edge does not know.
@@ -710,6 +973,7 @@ pub struct HttpReceipt {
 
 /// One model's share of the provider calls an operation made.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "HttpProviderUsage")]
 pub struct HttpProviderUsage {
     pub model: String,
     pub calls: u64,
@@ -721,6 +985,7 @@ pub struct HttpProviderUsage {
 
 /// The schema declaration an operation touched.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "HttpSchemaDecl")]
 pub struct HttpSchemaDecl {
     pub kind: SchemaDeclKind,
     pub id: u64,
@@ -728,6 +993,7 @@ pub struct HttpSchemaDecl {
 
 /// How the operation ended. A refusal or failure names Brain's error code.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "HttpReceiptOutcome")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HttpReceiptOutcome {
     Ok,
@@ -746,12 +1012,14 @@ pub enum HttpReceiptOutcome {
 /// An item a trace names: what it is and its id (a decimal memory id, or a
 /// UUID for a statement, entity or relation).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "TraceItem")]
 pub struct TraceItem {
     pub kind: TraceItemKind,
     pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceDiagnostics")]
 pub struct RecallTraceDiagnostics {
     pub lexical_terms: Vec<String>,
     pub scorer_promotions: Vec<RecallTraceScorerPromotion>,
@@ -765,12 +1033,14 @@ pub struct RecallTraceDiagnostics {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceScorerPromotion")]
 pub struct RecallTraceScorerPromotion {
     pub scorer: String,
     pub memory_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceScore")]
 pub struct RecallTraceScore {
     pub memory_id: String,
     pub before_weight: f64,
@@ -781,6 +1051,7 @@ pub struct RecallTraceScore {
 
 /// Work performed by the occurrence walk and the second hop.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceOccurrence")]
 pub struct RecallTraceOccurrence {
     pub seeds: u64,
     /// Reached memories no direct lane found, admitted below every lane
@@ -796,6 +1067,7 @@ pub struct RecallTraceOccurrence {
 
 /// The second hop: seed memory, bridge entity, target memory.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceHop")]
 pub struct RecallTraceHop {
     /// Index reads spent; never more than the hop's fixed bound.
     pub reads: u64,
@@ -812,6 +1084,7 @@ pub struct RecallTraceHop {
 /// How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
 /// Memory ids are decimal strings; statement and entity ids are UUIDs.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceHopPath")]
 pub struct RecallTraceHopPath {
     pub seed: String,
     /// The seed's statement binding the entity; `None` when the seed binds it
@@ -834,6 +1107,7 @@ pub struct RecallTraceHopPath {
 
 /// The read-pipeline trace of one recall.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTrace")]
 pub struct RecallTrace {
     pub occurrence: RecallTraceOccurrence,
     pub diagnostics: RecallTraceDiagnostics,
@@ -854,6 +1128,7 @@ pub struct RecallTrace {
 
 /// What a recall's graph walk did.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceWalk")]
 pub struct RecallTraceWalk {
     /// One entry per depth the walk reached, in order.
     pub depths: Vec<RecallTraceWalkDepth>,
@@ -877,6 +1152,7 @@ pub struct RecallTraceWalk {
 
 /// One depth of a graph walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceWalkDepth")]
 pub struct RecallTraceWalkDepth {
     /// Index rows this depth was allowed.
     pub rows_allowed: u32,
@@ -890,6 +1166,7 @@ pub struct RecallTraceWalkDepth {
 
 /// Claims a graph walk read and did not step, by reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceWalkRefusals")]
 pub struct RecallTraceWalkRefusals {
     pub superseded: u32,
     pub denied: u32,
@@ -902,6 +1179,7 @@ pub struct RecallTraceWalkRefusals {
 
 /// Where and why a graph walk stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceWalkStop")]
 pub struct RecallTraceWalkStop {
     pub reason: RecallPathStop,
     /// The one-based depth whose read the walk did not make.
@@ -910,6 +1188,7 @@ pub struct RecallTraceWalkStop {
 
 /// Whether one path on the response reserved a place on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceWalkPath")]
 pub struct RecallTraceWalkPath {
     pub complete: bool,
     /// Page places the path's evidence memories took that no lane had filled.
@@ -918,6 +1197,7 @@ pub struct RecallTraceWalkPath {
 
 /// One retriever lane's run.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceRetriever")]
 pub struct RecallTraceRetriever {
     pub name: RetrieverName,
     /// The lane this entry reports: several statement lanes share the
@@ -932,6 +1212,7 @@ pub struct RecallTraceRetriever {
 
 /// One candidate a lane considered.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceCandidate")]
 pub struct RecallTraceCandidate {
     pub kind: TraceItemKind,
     pub id: String,
@@ -941,6 +1222,7 @@ pub struct RecallTraceCandidate {
 
 /// One space's index read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceSpaceRead")]
 pub struct RecallTraceSpaceRead {
     /// The space, by the id the deployment names it with; `None` when it has
     /// no name the caller can use.
@@ -957,6 +1239,7 @@ pub struct RecallTraceSpaceRead {
 
 /// The unindexed tail a space read scanned.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceSpaceTip")]
 pub struct RecallTraceSpaceTip {
     pub frames: u64,
     pub rows: u64,
@@ -967,6 +1250,7 @@ pub struct RecallTraceSpaceTip {
 /// exactly one `dropped_by_*` list (each list holds at most 64 ids; the
 /// counts are exact).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceFilterChain")]
 pub struct RecallTraceFilterChain {
     pub before: u32,
     /// Candidates whose salience at the read time reaches the recall's floor.
@@ -994,6 +1278,7 @@ pub struct RecallTraceFilterChain {
 
 /// What the reranker did.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceRerank")]
 pub struct RecallTraceRerank {
     pub applied: bool,
     pub candidates: u32,
@@ -1004,12 +1289,14 @@ pub struct RecallTraceRerank {
 
 /// The fused order and each lane's contribution.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceFusion")]
 pub struct RecallTraceFusion {
     pub items: Vec<RecallTraceFusionItem>,
 }
 
 /// One fused candidate.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceFusionItem")]
 pub struct RecallTraceFusionItem {
     /// Decimal memory id.
     pub memory_id: String,
@@ -1019,6 +1306,7 @@ pub struct RecallTraceFusionItem {
 
 /// One lane's score for a fused candidate.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "LaneScore")]
 pub struct LaneScore {
     pub retriever: RetrieverName,
     pub score: f32,
@@ -1026,6 +1314,7 @@ pub struct LaneScore {
 
 /// What happened between the fused order and resolution.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceAssembly")]
 pub struct RecallTraceAssembly {
     pub graph_only: Vec<String>,
     pub statement_sourced: Vec<RecallTraceStatementSource>,
@@ -1035,6 +1324,7 @@ pub struct RecallTraceAssembly {
 
 /// A memory that entered the answer through a statement hit.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceStatementSource")]
 pub struct RecallTraceStatementSource {
     pub memory_id: String,
     pub statement_id: String,
@@ -1044,6 +1334,7 @@ pub struct RecallTraceStatementSource {
 
 /// A candidate the statement projector removed, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceProjectorDrop")]
 pub struct RecallTraceProjectorDrop {
     pub item: TraceItem,
     pub cause: ProjectorDropCause,
@@ -1051,6 +1342,7 @@ pub struct RecallTraceProjectorDrop {
 
 /// How resolution treated the declared shape, and the evidence it left out.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceResolution")]
 pub struct RecallTraceResolution {
     pub outcome: ResolutionOutcome,
     pub gaps: Vec<RecallTraceGap>,
@@ -1058,6 +1350,7 @@ pub struct RecallTraceResolution {
 
 /// Evidence missing from the answer.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallTraceGap")]
 pub struct RecallTraceGap {
     pub item: TraceItem,
     pub reason: Option<DropReason>,
@@ -1065,6 +1358,7 @@ pub struct RecallTraceGap {
 
 /// The cue and query embeds.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "RecallTraceEmbed")]
 pub struct RecallTraceEmbed {
     pub cue_latency_ms: f64,
     pub query_latency_ms: f64,
@@ -1087,6 +1381,7 @@ pub struct RecallTraceEmbed {
 /// The write-analysis trace of one encode, present when it waited for
 /// derivation.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "EncodeTrace")]
 pub struct EncodeTrace {
     pub stages: Vec<EncodeTraceStage>,
     pub artifacts: EncodeTraceArtifacts,
@@ -1095,6 +1390,7 @@ pub struct EncodeTrace {
 
 /// One derivation stage's run.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "EncodeTraceStage")]
 pub struct EncodeTraceStage {
     pub name: String,
     pub status: TraceStatus,
@@ -1106,6 +1402,7 @@ pub struct EncodeTraceStage {
 
 /// What derivation produced.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "EncodeTraceArtifacts")]
 pub struct EncodeTraceArtifacts {
     pub entities: Vec<EncodeTraceEntity>,
     pub statements: Vec<EncodeTraceStatement>,
@@ -1116,6 +1413,7 @@ pub struct EncodeTraceArtifacts {
 
 /// An entity derivation produced; `name` is `None` once it is erased.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "EncodeTraceEntity")]
 pub struct EncodeTraceEntity {
     pub id: String,
     pub name: Option<String>,
@@ -1124,6 +1422,7 @@ pub struct EncodeTraceEntity {
 
 /// A statement derivation produced.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "EncodeTraceStatement")]
 pub struct EncodeTraceStatement {
     pub id: String,
     pub subject_name: Option<String>,
@@ -1136,6 +1435,7 @@ pub struct EncodeTraceStatement {
 
 /// A relation derivation produced.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "EncodeTraceRelation")]
 pub struct EncodeTraceRelation {
     pub source_name: Option<String>,
     pub predicate: String,
@@ -1146,6 +1446,7 @@ pub struct EncodeTraceRelation {
 
 /// One index the write updated.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "EncodeTraceIndex")]
 pub struct EncodeTraceIndex {
     pub name: String,
     pub status: TraceStatus,
@@ -1153,6 +1454,7 @@ pub struct EncodeTraceIndex {
 
 /// Whether the write collapsed onto an existing memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "EncodeTraceDedup")]
 pub struct EncodeTraceDedup {
     pub was_deduplicated: bool,
     pub matched_memory_id: Option<String>,
@@ -1162,6 +1464,7 @@ pub struct EncodeTraceDedup {
 
 /// Source metadata for one memory. Spans address the bytes of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "SourceContext")]
 #[serde(deny_unknown_fields)]
 pub struct SourceContext {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1221,6 +1524,7 @@ pub struct SourceContext {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "AudienceMember")]
 #[serde(deny_unknown_fields)]
 pub struct AudienceMember {
     pub agent: String,
@@ -1228,6 +1532,7 @@ pub struct AudienceMember {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Source")]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1239,6 +1544,7 @@ pub struct Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "SourceAttachment")]
 #[serde(deny_unknown_fields)]
 pub struct SourceAttachment {
     pub text: String,
@@ -1246,6 +1552,7 @@ pub struct SourceAttachment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "SourceSegment")]
 #[serde(deny_unknown_fields)]
 pub struct SourceSegment {
     pub span: Span,
@@ -1266,6 +1573,7 @@ pub struct CreatedAt {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "CreatedAtFields")]
 #[serde(deny_unknown_fields)]
 struct CreatedAtFields {
     value: TimePoint,
@@ -1301,6 +1609,7 @@ impl TryFrom<CreatedAtFields> for CreatedAt {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "TimePoint")]
 #[serde(rename_all = "snake_case")]
 pub enum TimePoint {
     Civil(CivilDateTime),
@@ -1348,6 +1657,7 @@ fn decimal_i128<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<i128, D:
 
 /// Result of requesting extraction for an existing memory.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryReextractResult")]
 pub struct MemoryReextractResult {
     pub memory_id: String,
     pub outcome: MemoryReextractOutcome,
@@ -1364,6 +1674,7 @@ pub enum MemoryReextractOutcome {
 
 /// Result of restoring a forgotten memory.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryRestoreResult")]
 pub struct MemoryRestoreResult {
     pub memory_id: String,
     pub outcome: MemoryRestoreOutcome,
@@ -1411,6 +1722,7 @@ pub struct MemoryFeedbackInput {
 
 /// What one feedback request recorded.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryFeedbackResult")]
 pub struct MemoryFeedbackResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1453,12 +1765,14 @@ pub struct MemorySpeakersQuery {
 
 /// One speaker named by at least one current memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemorySpeaker")]
 pub struct MemorySpeaker {
     /// The name `memory_list`'s `speaker` filter accepts.
     pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemorySpeakersMeta")]
 pub struct MemorySpeakersMeta {
     /// Absent on the last page.
     pub next_cursor: Option<String>,
@@ -1467,6 +1781,7 @@ pub struct MemorySpeakersMeta {
 /// One cursor page of speakers, in an order that is stable but carries no
 /// meaning.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemorySpeakersPage")]
 pub struct MemorySpeakersPage {
     /// Brain-assigned request identifier from the response header.
     pub server_request_id: Option<crate::ServerRequestId>,
@@ -1495,6 +1810,7 @@ pub struct MemorySupersedeInput {
 
 /// Replacement memory and the write that superseded its predecessor.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemorySupersedeResult")]
 pub struct MemorySupersedeResult {
     pub memory_id: String,
     pub superseded_id: String,
@@ -1534,6 +1850,7 @@ pub struct EncodeInput {
 
 /// `encode` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "EncodeResult")]
 pub struct EncodeResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1658,6 +1975,7 @@ pub struct RecallInput {
 /// The `(subject, predicate)` cell a recall declares its question to be
 /// about. Both halves address the cell; half a declaration addresses nothing.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(remote = "RecallCell")]
 pub struct RecallCell {
     /// The subject entity's id, as a UUID string.
     pub subject: String,
@@ -1667,6 +1985,7 @@ pub struct RecallCell {
 
 /// An outgoing memory edge on a recalled memory.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RecallEdge")]
 pub struct RecallEdge {
     /// The target memory's id, decimal.
     pub target: String,
@@ -1677,6 +1996,7 @@ pub struct RecallEdge {
 /// One claim of a shaped recall answer. Claims are the answer; the hits in
 /// [`RecallResult::memories`] are their evidence.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RecallClaim")]
 pub struct RecallClaim {
     pub statement_id: String,
     pub object_label: String,
@@ -1710,6 +2030,7 @@ pub struct RecallClaim {
 /// extractor attached to this one memory, not a subgraph to traverse. Use
 /// `GET /v1/graph` for structure.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RecallGraph")]
 pub struct RecallGraph {
     #[serde(default)]
     pub entities: Vec<serde_json::Value>,
@@ -1721,6 +2042,7 @@ pub struct RecallGraph {
 
 /// A relation incident to an entity mentioned by the recalled memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallRelation")]
 pub struct RecallRelation {
     pub from_name: Option<String>,
     pub predicate: String,
@@ -1731,6 +2053,7 @@ pub struct RecallRelation {
 
 /// One source turn in a recalled exchange.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "ExchangeMember")]
 pub struct ExchangeMember {
     pub memory_id: String,
     pub text: Option<String>,
@@ -1762,18 +2085,24 @@ pub const MAX_RECALL_EDGE_MEMORIES: usize = 2;
 
 /// An entity a recall claim or set names.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallEntityRef")]
 pub struct RecallEntityRef {
     /// The entity's UUID.
     pub id: String,
-    /// The entity's canonical name; `None` when it is unnamed.
+    /// The entity's canonical name; `null` when it is unnamed. The key is
+    /// required.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub name: Option<String>,
     /// The entity's open, coarse kind (`person`, `place`, `thing` or a user
-    /// label); `None` when no labelled evidence created it.
+    /// label); `null` when no labelled evidence created it. The key is
+    /// required.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub kind: Option<String>,
 }
 
 /// One claim a recalled memory evidences, attributed to its holder.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallHitClaim")]
 pub struct RecallHitClaim {
     /// The entity the claim is about or that holds the value; `None` when
     /// the subject is not a resolved entity.
@@ -1795,6 +2124,7 @@ pub struct RecallHitClaim {
 
 /// The relation a claim states, by its class.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallClaimRelation")]
 #[serde(tag = "class", rename_all = "snake_case")]
 pub enum RecallClaimRelation {
     /// The holder has, owns or keeps the value.
@@ -1825,6 +2155,7 @@ pub enum RecallPropertyCardinality {
 
 /// The value a claim states, by its type.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallClaimValue")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RecallClaimValue {
     /// A resolved entity and at most two of its classes (`dog`, `tournament`).
@@ -1885,6 +2216,7 @@ pub struct RecallClaimSources {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "RecallClaimSourcesFields")]
 struct RecallClaimSourcesFields {
     count: u32,
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_CLAIM_SOURCES>")]
@@ -1928,6 +2260,7 @@ impl RecallClaimSources {
 
 /// One memory that cites a claim.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallClaimSource")]
 pub struct RecallClaimSource {
     /// Decimal memory id.
     #[serde(deserialize_with = "decimal_memory_id")]
@@ -1951,6 +2284,7 @@ pub struct RecallSet {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "RecallSetFields")]
 struct RecallSetFields {
     holder: RecallEntityRef,
     spans: Vec<RecallSetSpan>,
@@ -2038,6 +2372,7 @@ pub enum RecallSetTruncation {
 /// One cue span of a set: the ways its words bound, and whether the read
 /// dropped it because no set satisfies it beside the others.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallSetSpan")]
 pub struct RecallSetSpan {
     pub readings: Vec<RecallSetReading>,
     pub relaxed: bool,
@@ -2049,6 +2384,7 @@ pub struct RecallSetSpan {
 
 /// What the holder's occurrences under a span count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallSetOccurrences")]
 pub struct RecallSetOccurrences {
     /// Distinct occurrences, each counted once however often it was told.
     pub occurrences: u32,
@@ -2063,6 +2399,7 @@ pub struct RecallSetOccurrences {
 
 /// One way a span's words bound.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallSetReading")]
 pub struct RecallSetReading {
     /// The relation, class or holds label read.
     pub label: String,
@@ -2099,6 +2436,7 @@ pub struct RecallSetMember {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "RecallSetMemberFields")]
 struct RecallSetMemberFields {
     claim: RecallHitClaim,
     role: RecallMemberRole,
@@ -2185,6 +2523,7 @@ pub enum RecallMemberRole {
 /// zero-based `rank` of the page hit whose memory tells the member; `quote`
 /// quotes a memory telling it, one of the member's listed occurrences.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallMemberEvidence")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RecallMemberEvidence {
     Hit {
@@ -2206,6 +2545,7 @@ pub enum RecallMemberEvidence {
 /// One occurrence of a set member: a citing memory on one day, or one
 /// undated citing memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallSetOccurrence")]
 pub struct RecallSetOccurrence {
     /// Decimal memory id.
     #[serde(deserialize_with = "decimal_memory_id")]
@@ -2239,6 +2579,7 @@ pub struct RecallPath {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "RecallPathFields")]
 struct RecallPathFields {
     anchor: RecallPathAnchor,
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_PATH_EDGES>")]
@@ -2322,6 +2663,7 @@ impl RecallPath {
 
 /// The subject a path starts from.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPathAnchor")]
 pub struct RecallPathAnchor {
     pub entity: RecallEntityRef,
     /// The position of the query's subject operand the anchor binds.
@@ -2334,6 +2676,7 @@ pub struct RecallPathAnchor {
 /// One claim a path crossed: `from` is the end the path entered at, `to` the
 /// end it left by.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPathEdge")]
 pub struct RecallPathEdge {
     /// The statement UUID.
     pub statement: String,
@@ -2361,6 +2704,7 @@ pub enum RecallPathDirection {
 
 /// A memory that evidences a path edge.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPathMemory")]
 pub struct RecallPathMemory {
     /// Decimal memory id.
     #[serde(deserialize_with = "decimal_memory_id")]
@@ -2374,6 +2718,7 @@ pub struct RecallPathMemory {
 
 /// Whether a path took every relation of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RecallPathCompletion")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RecallPathCompletion {
     Complete,
@@ -2423,6 +2768,7 @@ pub enum RecallTraceEvidencePart {
 /// off-topic graph-only hits can reorder it, so `fused_score` is not
 /// monotonic down the list.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryResult")]
 pub struct MemoryResult {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub creator: Option<String>,
@@ -2489,6 +2835,7 @@ pub struct MemoryResult {
 
 /// `recall` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RecallResult")]
 pub struct RecallResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2585,6 +2932,7 @@ pub struct ForgetInput {
 
 /// `forget` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ForgetResult")]
 pub struct ForgetResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2613,6 +2961,7 @@ pub struct LinkInput {
 
 /// `link` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LinkResult")]
 pub struct LinkResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2638,6 +2987,7 @@ pub struct UnlinkInput {
 
 /// `unlink` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "UnlinkResult")]
 pub struct UnlinkResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2708,6 +3058,7 @@ pub struct PlanInput {
 
 /// One planned step.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "PlanStep")]
 pub struct PlanStep {
     pub step_index: u32,
     pub memory_id: String,
@@ -2719,6 +3070,7 @@ pub struct PlanStep {
 
 /// `plan` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "PlanResult")]
 pub struct PlanResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2764,6 +3116,7 @@ pub struct ReasonInput {
 
 /// One inference step.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InferenceStep")]
 pub struct InferenceStep {
     pub step_index: u32,
     pub claim: String,
@@ -2775,6 +3128,7 @@ pub struct InferenceStep {
 
 /// `reason` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ReasonResult")]
 pub struct ReasonResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2800,6 +3154,7 @@ pub struct ReasonResult {
 
 /// Resolved permission flags.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "Permissions")]
 pub struct Permissions {
     pub can_encode: bool,
     pub can_recall: bool,
@@ -2819,6 +3174,7 @@ pub struct Permissions {
 
 /// `whoami` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "Whoami")]
 pub struct Whoami {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2838,6 +3194,7 @@ pub struct Whoami {
 
 /// `capabilities` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "Capabilities")]
 pub struct Capabilities {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2911,6 +3268,7 @@ pub struct MemoryListQuery {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryLifecycle")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MemoryLifecycle {
     Current,
@@ -2946,6 +3304,7 @@ pub enum MemoryPipelineFailureCause {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryPipelineSummary")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MemoryPipelineSummary {
     Settled,
@@ -2962,6 +3321,7 @@ pub enum MemoryPipelineSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryRowCounts")]
 pub struct MemoryRowCounts {
     pub statements: u64,
     pub entities: u64,
@@ -2974,6 +3334,7 @@ pub struct MemoryRowCounts {
 
 /// One memory in a `memory_list` page.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryListItem")]
 pub struct MemoryListItem {
     pub memory_id: String,
     pub text: String,
@@ -3001,6 +3362,7 @@ pub struct MemoryListItem {
 
 /// Attribution stored with a memory.
 #[derive(Clone, Deserialize)]
+#[serde(remote = "MemorySource")]
 pub struct MemorySource {
     #[serde(default)]
     pub client_request_id: Option<String>,
@@ -3017,6 +3379,7 @@ impl std::fmt::Debug for MemorySource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryTotal")]
 #[serde(tag = "exactness", rename_all = "snake_case")]
 pub enum MemoryTotal {
     Exact {
@@ -3038,6 +3401,7 @@ fn deserialize_memory_total_value<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryListMeta")]
 pub struct MemoryListMeta {
     /// An empty page may still carry a continuation.
     pub next_cursor: Option<String>,
@@ -3048,6 +3412,7 @@ pub struct MemoryListMeta {
 
 /// One cursor page of memories.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryListPage")]
 pub struct MemoryListPage {
     /// Brain-assigned request identifier from the response header.
     pub server_request_id: Option<crate::ServerRequestId>,
@@ -3059,6 +3424,7 @@ pub struct MemoryListPage {
 
 /// The stored detail of one memory in the selected space.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryDetail")]
 pub struct MemoryDetail {
     /// Canonical decimal string on the wire.
     pub memory_id: String,
@@ -3096,6 +3462,7 @@ pub struct MemoryDetail {
 
 /// Stage progress for one memory.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryPipelineDetail")]
 pub struct MemoryPipelineDetail {
     /// The attempt ended with all required work complete.
     pub settled: bool,
@@ -3106,6 +3473,7 @@ pub struct MemoryPipelineDetail {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryPipelineStageRecord")]
 pub struct MemoryPipelineStageRecord {
     pub stage: MemoryPipelineStage,
     #[serde(flatten)]
@@ -3119,6 +3487,7 @@ pub struct MemoryPipelineStageRecord {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryPipelineStageState")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MemoryPipelineStageState {
     Queued,
@@ -3139,12 +3508,14 @@ pub struct MemoryHistoryQuery {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryHistoryPage")]
 pub struct MemoryHistoryPage {
     pub data: Vec<MemoryHistoryEntry>,
     pub meta: MemoryHistoryMeta,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryHistoryEntry")]
 pub struct MemoryHistoryEntry {
     pub at: u64,
     pub change: MemoryHistoryChange,
@@ -3187,6 +3558,7 @@ pub enum MemoryHistoryChange {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryHistoryMeta")]
 pub struct MemoryHistoryMeta {
     pub next_cursor: Option<String>,
     pub truncated_before: Option<u64>,
@@ -3215,6 +3587,7 @@ pub enum MemoryRelatedGroupKind {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryRelatedPage")]
 pub struct MemoryRelatedPage {
     pub data: Vec<MemoryRelatedGroup>,
     pub meta: MemoryRelatedMeta,
@@ -3222,9 +3595,11 @@ pub struct MemoryRelatedPage {
 
 /// The related-memory envelope has no page-wide pagination fields.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryRelatedMeta")]
 pub struct MemoryRelatedMeta {}
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryRelatedGroup")]
 pub struct MemoryRelatedGroup {
     pub group: MemoryRelatedGroupKind,
     /// Distinct related memories when `count_exact`; otherwise the group's
@@ -3237,6 +3612,7 @@ pub struct MemoryRelatedGroup {
 
 /// One related memory, listed once per group.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryRelatedItem")]
 pub struct MemoryRelatedItem {
     #[serde(flatten)]
     pub memory: MemoryListItem,
@@ -3286,6 +3662,7 @@ impl SimilarQuery {
 /// One memory similar to the seed memory, with the same fields as a memory
 /// list row.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SimilarItem")]
 pub struct SimilarItem {
     #[serde(flatten)]
     pub memory: MemoryListItem,
@@ -3296,6 +3673,7 @@ pub struct SimilarItem {
 
 /// Facts about how complete a similar-memories answer is.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SimilarMeta")]
 pub struct SimilarMeta {
     /// True when the search budget stopped the scan before it covered the
     /// whole space, so a closer memory may be missing from the page.
@@ -3305,6 +3683,7 @@ pub struct SimilarMeta {
 /// The memories most similar to one seed memory in the selected space,
 /// highest score first. The seed itself is never listed.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SimilarPage")]
 pub struct SimilarPage {
     /// Brain-assigned request identifier from the response header.
     pub server_request_id: Option<crate::ServerRequestId>,
@@ -3316,6 +3695,7 @@ pub struct SimilarPage {
 
 /// The durable metadata row an encode wrote.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "StageRecord")]
 pub struct StageRecord {
     pub memory_id: String,
     pub kind: MemoryKind,
@@ -3332,6 +3712,7 @@ pub struct StageRecord {
 
 /// One text-index field and the analyzed terms the write produced for it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "StageKeywordField")]
 pub struct StageKeywordField {
     pub field: String,
     pub terms: Vec<String>,
@@ -3339,6 +3720,7 @@ pub struct StageKeywordField {
 
 /// A node in the knowledge graph an encode produced.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "StageGraphNode")]
 pub struct StageGraphNode {
     pub id: String,
     /// The node's display name, or `None` when every subject who named it has
@@ -3377,7 +3759,7 @@ struct StageGraphEdgeFields {
 
 impl<'de> Deserialize<'de> for StageGraphEdge {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        let edge = StageGraphEdgeFields::deserialize(decoder)?;
+        let edge = StageGraphEdgeFields::deserialize(object_shape::ObjectOnly::new(decoder))?;
         check_edge_qualification(&edge.kind, edge.polarity, edge.modality)?;
         Ok(edge)
     }
@@ -3385,6 +3767,7 @@ impl<'de> Deserialize<'de> for StageGraphEdge {
 
 /// The knowledge graph an encode produced.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "StageGraph")]
 pub struct StageGraph {
     pub nodes: Vec<StageGraphNode>,
     pub edges: Vec<StageGraphEdge>,
@@ -3392,6 +3775,7 @@ pub struct StageGraph {
 
 /// Everything the encode pipeline produced for one memory.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "StageArtifact")]
 pub struct StageArtifact {
     pub vector: Vec<f32>,
     pub record: Option<StageRecord>,
@@ -3486,6 +3870,7 @@ impl MemoryInspectQuery {
 /// There is no `found` flag: the edge answers an unknown (or another
 /// tenant's) id with `404`, which surfaces here as a `BrainHttpError`.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryInspect")]
 pub struct MemoryInspect {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3515,6 +3900,7 @@ pub use crate::wire::types::{
 };
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryInspectSections")]
 pub struct MemoryInspectSections {
     pub statements: Option<InspectSection<InspectStatement>>,
     pub entities: Option<InspectSection<InspectEntity>>,
@@ -3527,6 +3913,7 @@ pub struct MemoryInspectSections {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InspectSection")]
 pub struct InspectSection<T> {
     pub items: Vec<T>,
     #[serde(deserialize_with = "deserialize_inspect_total")]
@@ -3542,6 +3929,7 @@ fn deserialize_inspect_total<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InspectStatement")]
 pub struct InspectStatement {
     pub id: String,
     pub subject: String,
@@ -3560,6 +3948,7 @@ pub struct InspectStatement {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InspectEntity")]
 pub struct InspectEntity {
     pub id: String,
     pub name: Option<String>,
@@ -3571,6 +3960,7 @@ pub struct InspectEntity {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InspectRelation")]
 pub struct InspectRelation {
     pub id: String,
     pub subject: String,
@@ -3584,6 +3974,7 @@ pub struct InspectRelation {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "InspectIndex")]
 pub struct InspectIndex {
     pub index: InspectIndexName,
     pub state: String,
@@ -3595,6 +3986,7 @@ pub struct InspectIndex {
 
 /// What one index holds for a memory, shaped by the row's `index`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "InspectIndexHolds")]
 #[serde(untagged)]
 pub enum InspectIndexHolds {
     Text { terms: u64, fields: u32 },
@@ -3605,6 +3997,7 @@ pub enum InspectIndexHolds {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionId")]
 #[serde(deny_unknown_fields)]
 pub struct AssertionId {
     #[serde(deserialize_with = "decimal_memory_id")]
@@ -3640,7 +4033,7 @@ fn path_quote<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Str
 fn span_occurrences<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> Result<Option<RecallSetOccurrences>, D::Error> {
-    RecallSetOccurrences::deserialize(decoder).map(Some)
+    <RecallSetOccurrences as Deserialize>::deserialize(decoder).map(Some)
 }
 
 fn ingested_at_nanos<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
@@ -3671,6 +4064,7 @@ fn is_canonical_unsigned(value: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "TimeBound")]
 #[serde(rename_all = "snake_case")]
 pub enum TimeBound {
     Known(TimePoint),
@@ -3681,6 +4075,7 @@ pub enum TimeBound {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "TimeAnchor")]
 pub struct TimeAnchor {
     pub target: AssertionId,
     pub relation: AnchorRelation,
@@ -3689,6 +4084,7 @@ pub struct TimeAnchor {
 
 /// The assertion that promoted a recall hit or exchange member.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "PromotedAssertion")]
 #[serde(deny_unknown_fields)]
 pub struct PromotedAssertion {
     pub id: AssertionId,
@@ -3697,6 +4093,7 @@ pub struct PromotedAssertion {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "PromotedTime")]
 pub struct PromotedTime {
     pub start: TimeBound,
     pub end: TimeBound,
@@ -3709,6 +4106,7 @@ pub struct PromotedTime {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionTime")]
 pub struct AssertionTime {
     pub text: Option<String>,
     pub span: Option<Span>,
@@ -3727,6 +4125,7 @@ pub struct AssertionTime {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionFiller")]
 pub struct AssertionFiller {
     pub slot: StructuralSlot,
     pub value: AssertionValue,
@@ -3741,6 +4140,7 @@ pub struct AssertionFiller {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionValue")]
 #[serde(rename_all = "snake_case")]
 pub enum AssertionValue {
     Entity { id: String, text: Option<String> },
@@ -3751,6 +4151,7 @@ pub enum AssertionValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Quantity")]
 pub struct Quantity {
     pub value: QuantityValue,
     pub unit: QuantityUnit,
@@ -3764,6 +4165,7 @@ pub struct Quantity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "QuantityValue")]
 #[serde(rename_all = "snake_case")]
 pub enum QuantityValue {
     Value(#[serde(deserialize_with = "quantity_decimal")] String),
@@ -3789,6 +4191,7 @@ fn quantity_decimal<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Stri
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "QuantityOf")]
 #[serde(rename_all = "snake_case")]
 pub enum QuantityOf {
     Entity(String),
@@ -3796,12 +4199,14 @@ pub enum QuantityOf {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "QuantityReference")]
 pub struct QuantityReference {
     pub assertion: AssertionId,
     pub ordinal: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionFallback")]
 #[serde(rename_all = "snake_case")]
 pub enum AssertionFallback {
     Declared,
@@ -3810,6 +4215,7 @@ pub enum AssertionFallback {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Attribution")]
 pub struct Attribution {
     pub agent: AttributionAgent,
     pub basis: AttributionBasis,
@@ -3817,6 +4223,7 @@ pub struct Attribution {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AttributionAgent")]
 #[serde(rename_all = "snake_case")]
 pub enum AttributionAgent {
     Creator,
@@ -3828,12 +4235,14 @@ pub enum AttributionAgent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionLink")]
 pub struct AssertionLink {
     pub kind: LinkKind,
     pub target: AssertionId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AssertionInspectRow")]
 pub struct AssertionInspectRow {
     pub assertion_id: AssertionId,
     #[serde(deserialize_with = "schema_generation_hex")]
@@ -3864,6 +4273,7 @@ pub struct AssertionInspectRow {
 const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "AssertionInspectView")]
 #[serde(deny_unknown_fields)]
 pub struct AssertionInspectView {
     pub assertions: InspectPage<AssertionInspectRow>,
@@ -3882,6 +4292,7 @@ pub struct InspectPage<T> {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "InspectPageFields")]
 #[serde(deny_unknown_fields, bound(deserialize = "T: Deserialize<'de>"))]
 struct InspectPageFields<T> {
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, ASSERTION_INSPECT_MAX_ROWS>")]
@@ -3927,6 +4338,7 @@ pub type InspectReceiptView = DerivationReceiptView<
 >;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(remote = "DerivationReceiptView")]
 pub struct DerivationReceiptView<
     Detect = DetectReceiptView,
     Compose = ComposeReceiptView,
@@ -3941,6 +4353,7 @@ pub struct DerivationReceiptView<
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AdmissionDisposition")]
 #[serde(rename_all = "snake_case")]
 pub enum AdmissionDisposition {
     Admitted(AssertionId),
@@ -3948,12 +4361,14 @@ pub enum AdmissionDisposition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AdmitReceiptRowView")]
 pub struct AdmitReceiptRowView {
     pub ordinal: u32,
     pub disposition: AdmissionDisposition,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "AdmitReceiptView")]
 #[serde(rename_all = "snake_case")]
 pub enum AdmitReceiptView<
     Outcomes = ReceiptRows<AdmitReceiptRowView>,
@@ -3971,6 +4386,7 @@ pub enum AdmitReceiptView<
 
 /// One memory↔memory edge, as returned by `memory_inspect`.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MemoryEdge")]
 pub struct MemoryEdge {
     /// Snake-case kind name — the same vocabulary `link` accepts.
     pub kind: String,
@@ -4016,6 +4432,7 @@ pub struct ListEntitiesQuery {
 
 /// One entity, as the edge projects it.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "EntityDetail")]
 pub struct EntityDetail {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4084,6 +4501,7 @@ pub struct EntityDetail {
 
 /// `list_entities` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListEntitiesResult")]
 pub struct ListEntitiesResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4114,6 +4532,7 @@ pub struct CreateEntityInput {
 
 /// `create_entity` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "CreateEntityResult")]
 pub struct CreateEntityResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4140,6 +4559,7 @@ pub struct ResolveEntityInput {
 /// `resolve_entity` result. `entity_id` is set when `outcome` resolved to one
 /// entity; `candidate_ids` is the ranked list when it was ambiguous.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ResolveEntityResult")]
 pub struct ResolveEntityResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4210,6 +4630,7 @@ pub enum StepDirection {
 /// and `to` the entity it reached; `direction` says how it walked the
 /// relation.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "TraversalStep")]
 pub struct TraversalStep {
     #[serde(flatten)]
     pub identity: RelationIdentity,
@@ -4224,12 +4645,14 @@ pub struct TraversalStep {
 
 /// One path the traversal found, as an ordered list of steps.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "TraversalPath")]
 pub struct TraversalPath {
     pub steps: Vec<TraversalStep>,
 }
 
 /// One entity a traversal reached, or its start.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "TraversalNode")]
 pub struct TraversalNode {
     pub entity_id: String,
     /// The entity's readable name; `None` when no readable mention names it.
@@ -4242,6 +4665,7 @@ pub struct TraversalNode {
 /// path touches. `truncated` means a bound cut the walk short; `total_paths`
 /// is then a lower bound.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "TraverseResult")]
 pub struct TraverseResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4293,6 +4717,7 @@ pub struct ListRelationsQuery {
 /// What every relation read names a relation by: list rows, detail,
 /// traversal steps and graph relation edges.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RelationIdentity")]
 pub struct RelationIdentity {
     pub relation_id: String,
     /// Canonical relation type, `namespace:name`.
@@ -4308,6 +4733,7 @@ pub struct RelationIdentity {
 
 /// The open label of a `brain:related_to` relation.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "OpenRelationLabel")]
 pub struct OpenRelationLabel {
     pub text: String,
     pub definition: String,
@@ -4322,6 +4748,7 @@ pub struct OpenRelationLabel {
 /// The memories behind a relation: `count` distinct memories, of which the
 /// first 32 in evidence order are listed in `sources`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RelationEvidence")]
 pub struct RelationEvidence {
     pub count: u32,
     pub sources: Vec<RelationSource>,
@@ -4330,6 +4757,7 @@ pub struct RelationEvidence {
 /// One evidencing memory (decimal id) and, when one projected the relation,
 /// the assertion of it that did.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "RelationSource")]
 pub struct RelationSource {
     pub memory_id: String,
     pub assertion_id: Option<AssertionId>,
@@ -4338,6 +4766,7 @@ pub struct RelationSource {
 /// One relation: its identity, qualifiers, endpoints in the direction the
 /// fact reads, and `record` — its validity and history.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RelationDetail")]
 pub struct RelationDetail {
     #[serde(default)]
     pub server_request_id: Option<crate::ServerRequestId>,
@@ -4363,6 +4792,7 @@ pub struct RelationDetail {
 
 /// The validity, version chain and lifecycle of a relation.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RelationRecord")]
 pub struct RelationRecord {
     #[serde(deserialize_with = "de_f32")]
     pub confidence: f32,
@@ -4397,6 +4827,7 @@ pub struct RelationRecord {
 
 /// `list_relations` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListRelationsResult")]
 pub struct ListRelationsResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4482,6 +4913,7 @@ where
 /// `Serialize` too, since `create_statement` takes the same shape a read
 /// returns — one representation, not two that can drift apart.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(remote = "StatementValue")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StatementValue {
     Text {
@@ -4519,6 +4951,7 @@ pub enum StatementValue {
 /// A MEMORY id is a 128-bit decimal string, the form every memory id in this
 /// contract takes — not a UUID. `Serialize` too; see [`StatementValue`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(remote = "StatementObject")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StatementObject {
     Entity { id: String },
@@ -4529,6 +4962,7 @@ pub enum StatementObject {
 
 /// One statement, as the edge projects it.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "StatementDetail")]
 pub struct StatementDetail {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4630,6 +5064,7 @@ pub struct StatementDetail {
 
 /// `list_statements` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListStatementsResult")]
 pub struct ListStatementsResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4685,6 +5120,7 @@ pub struct GraphFetchQuery {
 
 /// One node of the typed graph.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "GraphNode")]
 pub struct GraphNode {
     pub id: String,
     pub kind: String,
@@ -4702,6 +5138,7 @@ pub struct GraphNode {
 
 /// The statement a `fact` or `has_statement` edge projects.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "GraphStatement")]
 pub struct GraphStatement {
     pub statement_id: String,
     /// The predicate's registry qname.
@@ -4735,6 +5172,7 @@ pub enum GraphEdgeLabel {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "GraphEdgeFields")]
 struct GraphEdgeFields {
     from_id: String,
     to_id: String,
@@ -4752,6 +5190,7 @@ struct GraphEdgeFields {
 }
 
 #[derive(Deserialize)]
+#[serde(remote = "GraphEdgeLabelFields")]
 #[serde(untagged)]
 enum GraphEdgeLabelFields {
     Relation(RelationIdentity),
@@ -4760,7 +5199,7 @@ enum GraphEdgeLabelFields {
 
 impl<'de> Deserialize<'de> for GraphEdge {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        let edge = GraphEdgeFields::deserialize(decoder)?;
+        let edge = <GraphEdgeFields as Deserialize>::deserialize(decoder)?;
         if matches!(edge.kind.as_str(), "fact" | "has_statement") != edge.statement.is_some() {
             return Err(serde::de::Error::custom(
                 "fact and has_statement graph edges carry their statement, and only they do",
@@ -5427,6 +5866,7 @@ pub struct CreateSpaceInput {
 
 /// `create_space` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SpaceProvision")]
 pub struct SpaceProvision {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5464,6 +5904,7 @@ pub struct ListSpacesQuery {
 
 /// One row of a space listing.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SpaceSummary")]
 pub struct SpaceSummary {
     pub space_id: String,
     pub created_at_unix_nanos: u64,
@@ -5474,6 +5915,7 @@ pub struct SpaceSummary {
 
 /// `list_spaces` page metadata.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListSpacesMeta")]
 pub struct ListSpacesMeta {
     /// Absent on the last page.
     pub next_cursor: Option<String>,
@@ -5488,6 +5930,7 @@ pub struct ListSpacesMeta {
 /// A page can hold fewer than `limit` rows, even none, and still carry
 /// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListSpacesResult")]
 pub struct ListSpacesResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5501,6 +5944,7 @@ pub struct ListSpacesResult {
 
 /// `delete_space` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SpaceErased")]
 pub struct SpaceErased {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5521,6 +5965,7 @@ pub struct SpaceErased {
 /// count is exact or explicitly unindexed. Two reads with the same
 /// `stats_epoch` report the same statistics.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SpaceState")]
 pub struct SpaceState {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5621,6 +6066,7 @@ fn as_decimal_vec_opt<S: serde::Serializer>(
 
 /// Settlement snapshot for the addressed space.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SpaceStatus")]
 pub struct SpaceStatus {
     pub server_request_id: Option<crate::ServerRequestId>,
     pub receipt: Option<HttpReceipt>,
@@ -5668,6 +6114,7 @@ pub struct SpaceStatus {
 
 /// Progress for the active schema generation in this space.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "SchemaRederivationStatus")]
 pub struct SchemaRederivationStatus {
     #[serde(deserialize_with = "schema_generation_hex")]
     pub schema_generation_id: SchemaGenerationId,
@@ -5687,6 +6134,7 @@ pub struct SchemaRederivationStatus {
 
 /// An accepted write that cannot settle without repair.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(remote = "SpaceStatusFailure")]
 pub struct SpaceStatusFailure {
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
@@ -5756,6 +6204,7 @@ pub enum WaitSettledError {
 /// A space statistic: exact, or explicitly unknown with a reason — never an
 /// estimate, and an unknown count is not an empty space.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Known")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Known<T> {
     Exact { value: T },
@@ -5764,6 +6213,7 @@ pub enum Known<T> {
 
 /// An exact row count or an unindexed count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Count")]
 #[serde(tag = "exactness", rename_all = "snake_case")]
 pub enum Count {
     Exact { value: u64 },
@@ -5772,6 +6222,7 @@ pub enum Count {
 
 /// A space's row counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "SpaceCounts")]
 pub struct SpaceCounts {
     #[serde(deserialize_with = "Count::memories")]
     pub memories: Count,
@@ -5789,6 +6240,7 @@ pub struct SpaceCounts {
 
 /// A space's memory counts by kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "MemoryKindCounts")]
 pub struct MemoryKindCounts {
     #[serde(deserialize_with = "Count::episodic")]
     pub episodic: Count,
@@ -5845,6 +6297,7 @@ impl Count {
 
 /// A space's logical stored bytes per store class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "StoreClassBytes")]
 pub struct StoreClassBytes {
     pub records: u64,
     pub vectors: u64,
@@ -5867,6 +6320,7 @@ pub struct CreateSessionInput {
 
 /// `create_session` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SessionProvision")]
 pub struct SessionProvision {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5900,6 +6354,7 @@ pub struct ListSessionsQuery {
 
 /// Detail of one session in the selected space.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SessionDetail")]
 pub struct SessionDetail {
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
@@ -5912,6 +6367,7 @@ pub struct SessionDetail {
 
 /// One row of a session listing.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SessionSummary")]
 pub struct SessionSummary {
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
@@ -5924,6 +6380,7 @@ pub struct SessionSummary {
 
 /// `list_sessions` page metadata.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListSessionsMeta")]
 pub struct ListSessionsMeta {
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
@@ -5937,6 +6394,7 @@ pub struct ListSessionsMeta {
 /// A page can hold fewer than `limit` rows, even none, and still carry
 /// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListSessionsResult")]
 pub struct ListSessionsResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5957,6 +6415,7 @@ pub struct DeleteSessionQuery {
 
 /// `delete_session` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SessionErased")]
 pub struct SessionErased {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6018,6 +6477,7 @@ impl Default for MergeEntitiesInput {
 
 /// `merge_entities` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MergeEntitiesResult")]
 pub struct MergeEntitiesResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6032,6 +6492,7 @@ pub struct MergeEntitiesResult {
 
 /// `unmerge_entity` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "UnmergeEntityResult")]
 pub struct UnmergeEntityResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6051,6 +6512,7 @@ pub struct TombstoneEntityQuery {
 
 /// `tombstone_entity` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "TombstoneResult")]
 pub struct TombstoneResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6117,6 +6579,7 @@ impl Default for CreateStatementInput {
 
 /// `create_statement` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "CreateStatementResult")]
 pub struct CreateStatementResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6134,6 +6597,7 @@ pub struct CreateStatementResult {
 
 /// `supersede_statement` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SupersedeStatementResult")]
 pub struct SupersedeStatementResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6161,6 +6625,7 @@ pub struct RetireStatementQuery {
 /// A retraction is stronger than a tombstone: the content itself is scheduled
 /// to be zeroed, and `will_zero_at_unix_nanos` says when.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RetractStatementResult")]
 pub struct RetractStatementResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6185,6 +6650,7 @@ pub struct StatementHistoryQuery {
 
 /// `statement_history` result — every version of one claim, oldest first.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "StatementHistoryResult")]
 pub struct StatementHistoryResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6248,6 +6714,7 @@ impl Default for CreateRelationInput {
 
 /// `create_relation` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "CreateRelationResult")]
 pub struct CreateRelationResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6260,6 +6727,7 @@ pub struct CreateRelationResult {
 
 /// `supersede_relation` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SupersedeRelationResult")]
 pub struct SupersedeRelationResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6296,6 +6764,7 @@ pub struct ListSchemasQuery {
 
 /// One schema version.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SchemaVersion")]
 pub struct SchemaVersion {
     pub schema_version: u32,
     pub uploaded_at_unix_nanos: u64,
@@ -6304,6 +6773,7 @@ pub struct SchemaVersion {
 
 /// `list_schemas` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListSchemasResult")]
 pub struct ListSchemasResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6319,6 +6789,7 @@ pub struct ListSchemasResult {
 
 /// One registered extractor.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "Extractor")]
 pub struct Extractor {
     /// The id statements carry as `extractor_id`.
     pub extractor_id: u32,
@@ -6342,6 +6813,7 @@ pub struct ListExtractorsQuery {
 
 /// `list_extractors` page metadata.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListExtractorsMeta")]
 pub struct ListExtractorsMeta {
     /// Absent on the last page.
     pub next_cursor: Option<String>,
@@ -6352,6 +6824,7 @@ pub struct ListExtractorsMeta {
 /// A page can hold fewer than `limit` rows, even none, and still carry
 /// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListExtractorsResult")]
 pub struct ListExtractorsResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6366,6 +6839,7 @@ pub struct ListExtractorsResult {
 /// One entity type: its id, its `<namespace>:<Name>` qname, and whether a
 /// schema document declared it.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "EntityType")]
 pub struct EntityType {
     /// The type's id: `entity_type_id` on `create_entity`, `type_id` on
     /// `list_entities`.
@@ -6392,6 +6866,7 @@ pub struct ListEntityTypesQuery {
 
 /// `list_entity_types` page metadata.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListEntityTypesMeta")]
 pub struct ListEntityTypesMeta {
     /// Absent on the last page.
     pub next_cursor: Option<String>,
@@ -6402,6 +6877,7 @@ pub struct ListEntityTypesMeta {
 /// A page can hold fewer than `limit` rows, even none, and still carry
 /// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ListEntityTypesResult")]
 pub struct ListEntityTypesResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6434,6 +6910,7 @@ pub struct DropSchemaQuery {
 
 /// `drop_schema` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "DropSchemaResult")]
 pub struct DropSchemaResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6522,6 +6999,7 @@ pub struct MaterializeProceduralInput {
 
 /// `materialize_procedural` result — directives rendered for a system prompt.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "MaterializeProceduralResult")]
 pub struct MaterializeProceduralResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6599,6 +7077,7 @@ pub struct QueryInput {
 
 /// `query_explain` result. An estimate — nothing ran.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "QueryExplainResult")]
 pub struct QueryExplainResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6612,6 +7091,7 @@ pub struct QueryExplainResult {
 
 /// `query_trace` result. A measurement — the query RAN.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "QueryTraceResult")]
 pub struct QueryTraceResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6669,6 +7149,7 @@ impl core::fmt::Debug for PutLlmCredentialInput {
 /// material and must be treated as sensitive rather than as an opaque
 /// identifier.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LlmCredential")]
 pub struct LlmCredential {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6691,6 +7172,7 @@ pub struct LlmCredential {
 
 /// Resolved deployment model names for provider registration.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LlmProviderDefaults")]
 pub struct LlmProviderDefaults {
     pub openai: String,
     pub anthropic: String,
@@ -6699,6 +7181,7 @@ pub struct LlmProviderDefaults {
 /// `put_llm_credential` result: the credential as stored. Its fingerprint is
 /// the provider key's last four characters, verbatim; treat it as sensitive.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "PutLlmCredentialResult")]
 pub struct PutLlmCredentialResult {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6718,6 +7201,7 @@ pub struct PutLlmCredentialResult {
 
 /// `delete_llm_credential` result.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LlmCredentialDeleted")]
 pub struct LlmCredentialDeleted {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6754,6 +7238,7 @@ pub enum LlmCredentialVerifyOutcome {
 
 /// The result of checking a provider credential.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LlmCredentialCheck")]
 pub struct LlmCredentialCheck {
     /// Brain-assigned request identifier from the response header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6771,6 +7256,7 @@ pub struct LlmCredentialCheck {
 
 /// The typed-graph detail on a change event, tagged by `type`.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "GraphEvent")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GraphEvent {
     EntityCreated {
@@ -6858,6 +7344,7 @@ pub enum GraphEvent {
 
 /// A memory-graph edge event.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "EdgeEvent")]
 pub struct EdgeEvent {
     pub from_kind: EdgeEndKind,
     pub from_id: String,
@@ -6873,6 +7360,7 @@ pub struct EdgeEvent {
 
 /// What a write-pipeline stage produced, tagged by `type`.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "StageEvent")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StageEvent {
     AutoEdge {
@@ -6891,6 +7379,7 @@ pub enum StageEvent {
 
 /// A write transition in the exact-space lifecycle journal.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LifecycleEvent")]
 pub struct LifecycleEvent {
     #[serde(skip)]
     cursor: String,
@@ -6906,6 +7395,7 @@ pub struct LifecycleEvent {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LifecycleState")]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LifecycleState {
     Accepted,
@@ -6958,6 +7448,7 @@ pub struct LifecycleObligation {
 
 /// An inclusive range of evicted journal positions.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "LaggedEvent")]
 pub struct LaggedEvent {
     #[serde(skip)]
     cursor: String,
@@ -7000,6 +7491,7 @@ impl LaggedEvent {
 
 /// A memory was superseded by another memory.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SupersededEvent")]
 pub struct SupersededEvent {
     #[serde(skip)]
     cursor: String,
@@ -7024,6 +7516,7 @@ impl SupersededEvent {
 
 /// A forgotten memory was restored.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "RestoredEvent")]
 pub struct RestoredEvent {
     #[serde(skip)]
     cursor: String,
@@ -7046,6 +7539,7 @@ impl RestoredEvent {
 
 /// A memory was forgotten.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "ForgottenEvent")]
 pub struct ForgottenEvent {
     #[serde(skip)]
     cursor: String,
@@ -7090,6 +7584,7 @@ fn decimal_u128<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u128, D:
 
 /// One change-feed event.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SubscriptionEvent")]
 pub struct SubscriptionEvent {
     pub event_type: String,
     /// A 128-bit decimal string.
@@ -7115,6 +7610,7 @@ pub struct SubscriptionEvent {
 
 /// The terminal event, sent once when the feed closes.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(remote = "SubscriptionClosed")]
 pub struct SubscriptionClosed {
     /// The last journal position delivered, when available.
     #[serde(deserialize_with = "Deserialize::deserialize")]

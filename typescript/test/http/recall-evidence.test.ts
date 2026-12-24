@@ -216,9 +216,15 @@ describe("HTTP recall evidence", () => {
     expect(out.trace?.diagnostics.omittedEvidence).toEqual(["unknown"]);
   });
 
-  const [setMember] = recallSet().members;
-  const [setOccurrence] = setMember.occurrences;
-  const [setSpan] = recallSet().spans;
+  function firstItem<T>(items: readonly T[]): T {
+    const [item] = items;
+    if (item === undefined) throw new Error("fixture list is empty");
+    return item;
+  }
+
+  const setMember = firstItem(recallSet().members);
+  const setOccurrence = firstItem(setMember.occurrences);
+  const setSpan = firstItem(recallSet().spans);
 
   it("accepts a quote citing a listed occurrence", async () => {
     const out = await recallHttp(body([], [recallSet()]));
@@ -327,7 +333,7 @@ describe("HTTP recall evidence", () => {
     expect(out.sets[0]?.members[0]?.evidence).toEqual({ type: "unknown" });
   });
 
-  it.each([
+  it.each<[string, string]>([
     ["claims over six", body([hit(Array(7).fill(literalClaim))], [])],
     [
       "a source list shorter than min(count, 3)",
@@ -353,20 +359,17 @@ describe("HTTP recall evidence", () => {
       "a truncated member whose occurrence total is below its listed occurrences",
       body([], [recallSet({ members: [{ ...setMember, occurrence_total: 0 }] })]),
     ],
-    ...["0x1", "01"].map(
-      (memory_id) =>
+    ...["0x1", "01"].map((memory_id): [string, string] => [
+      `a set occurrence with memory ID ${memory_id}`,
+      body(
+        [],
         [
-          `a set occurrence with memory ID ${memory_id}`,
-          body(
-            [],
-            [
-              recallSet({
-                members: [{ ...setMember, occurrences: [{ ...setOccurrence, memory_id }] }],
-              }),
-            ],
-          ),
-        ] as const,
-    ),
+          recallSet({
+            members: [{ ...setMember, occurrences: [{ ...setOccurrence, memory_id }] }],
+          }),
+        ],
+      ),
+    ]),
     [
       "a member quote with a nondecimal memory ID",
       body(

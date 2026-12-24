@@ -11,7 +11,13 @@ export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
-import { checkRelationQualifiers, isU32, decimalU64 as parseDecimalU64 } from "./json.js";
+import {
+  checkRelationQualifiers,
+  isDecimalMemoryId,
+  isJsonObject,
+  isU32,
+  decimalU64 as parseDecimalU64,
+} from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
@@ -1349,9 +1355,10 @@ function invalidRecallField(field: string): never {
 
 const UTF8 = new TextEncoder();
 
-function checkEntityRef(entity: RecallEntityRef | null | undefined, field: string): void {
+function checkEntityRef(entity: unknown, field: string): void {
   if (
-    typeof entity?.id !== "string" ||
+    !isJsonObject(entity) ||
+    typeof entity.id !== "string" ||
     (entity.name !== null && typeof entity.name !== "string") ||
     (entity.kind !== null && typeof entity.kind !== "string")
   ) {
@@ -1359,22 +1366,33 @@ function checkEntityRef(entity: RecallEntityRef | null | undefined, field: strin
   }
 }
 
+/** Refuse a claim value that is not an object, or an entity value whose ref
+ * is malformed, whose classes are not a list of strings, or that carries more
+ * classes than an entity value carries. */
+function checkClaimValue(value: unknown, field: string): void {
+  if (!isJsonObject(value)) invalidRecallField(field);
+  if (value.type === "entity") {
+    checkEntityRef(value.entity, `${field}.entity`);
+    if (
+      !Array.isArray(value.classes) ||
+      value.classes.length > MAX_RECALL_VALUE_CLASSES ||
+      !value.classes.every((class_) => typeof class_ === "string")
+    ) {
+      invalidRecallField(`${field}.classes`);
+    }
+  }
+}
+
 /** Refuse a claim that breaks the edge's contract: an unknown qualifier, more
  * classes than an entity value carries, or a source list that is not exactly
  * `min(count, 3)` long. */
 function checkHitClaim(claim: RecallHitClaim): void {
-  if (claim === null || typeof claim !== "object") invalidRecallField("claims");
+  if (!isJsonObject(claim)) invalidRecallField("claims");
   if (claim.holder !== null) checkEntityRef(claim.holder, "claims.holder");
   if (typeof claim.subjectText !== "string") invalidRecallField("claims.subject_text");
   checkRelationQualifiers(claim);
   if (typeof claim.relation?.label !== "string") invalidRecallField("claims.relation");
-  const value = claim.value;
-  if (value?.type === "entity") {
-    checkEntityRef(value.entity, "claims.value.entity");
-    if (!Array.isArray(value.classes) || value.classes.length > MAX_RECALL_VALUE_CLASSES) {
-      invalidRecallField("claims.value.classes");
-    }
-  }
+  checkClaimValue(claim.value, "claims.value");
   const sources = claim.sources;
   if (!isU32(sources?.count) || !Array.isArray(sources.first)) {
     invalidRecallField("claims.sources");
@@ -1383,7 +1401,7 @@ function checkHitClaim(claim: RecallHitClaim): void {
     invalidRecallField("claims.sources.first");
   }
   for (const source of sources.first) {
-    if (!isRecallMemoryId(source?.memoryId) || !isOptionalU64(source.sessionOrdinal)) {
+    if (!isDecimalMemoryId(source?.memoryId) || !isOptionalU64(source.sessionOrdinal)) {
       invalidRecallField("claims.sources.first");
     }
   }
@@ -1447,7 +1465,7 @@ export function checkRecallSets(sets: unknown): void {
       }
       for (const occurrence of occurrences) {
         if (
-          !isRecallMemoryId(occurrence?.memoryId) ||
+          !isDecimalMemoryId(occurrence?.memoryId) ||
           !isOptionalU64(occurrence.sessionOrdinal) ||
           !isOptionalU64(occurrence.atUnixNanos)
         ) {
@@ -1459,7 +1477,7 @@ export function checkRecallSets(sets: unknown): void {
           if (!isU32(evidence.rank)) invalidRecallField("sets.members.evidence.rank");
           break;
         case "quote":
-          if (!isRecallMemoryId(evidence.memoryId)) {
+          if (!isDecimalMemoryId(evidence.memoryId)) {
             invalidRecallField("sets.members.evidence.memory_id");
           }
           if (!occurrences.some((occurrence) => occurrence.memoryId === evidence.memoryId)) {
@@ -1490,29 +1508,20 @@ function isOptionalU64(value: unknown): boolean {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// A recall memory id is a decimal u128 with no leading zeros.
-const MAX_RECALL_MEMORY_ID = "340282366920938463463374607431768211455";
-
-function isRecallMemoryId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^(?:0|[1-9][0-9]{0,38})$/.test(value) &&
-    (value.length < MAX_RECALL_MEMORY_ID.length || value <= MAX_RECALL_MEMORY_ID)
-  );
-}
-
 /** Refuse `paths` over any cap, a quote over its byte bound, or a path whose
  * completion disagrees with its edges or answer. */
 export function checkRecallPaths(paths: unknown): void {
   if (!Array.isArray(paths) || paths.length > MAX_RECALL_PATHS) invalidRecallField("paths");
   for (const path of paths as RecallPath[]) {
-    checkEntityRef(path?.anchor?.entity, "paths.anchor.entity");
+    if (!isJsonObject(path) || !isJsonObject(path.anchor)) invalidRecallField("paths");
+    checkEntityRef(path.anchor.entity, "paths.anchor.entity");
     const { edges, answer, completion, truncatedSteps } = path;
     if (!Array.isArray(edges) || edges.length > MAX_RECALL_PATH_EDGES) {
       invalidRecallField("paths.edges");
     }
     for (const edge of edges) {
       checkEntityRef(edge?.from, "paths.edges.from");
+      checkClaimValue(edge.to, "paths.edges.to");
       if (
         typeof edge.statement !== "string" ||
         typeof edge.relation?.label !== "string" ||
@@ -1524,7 +1533,7 @@ export function checkRecallPaths(paths: unknown): void {
       for (const memory of edge.memories) {
         const quote = memory?.quote;
         if (
-          !isRecallMemoryId(memory?.memoryId) ||
+          !isDecimalMemoryId(memory?.memoryId) ||
           (quote !== null &&
             (typeof quote !== "string" ||
               UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES))
@@ -1533,6 +1542,7 @@ export function checkRecallPaths(paths: unknown): void {
         }
       }
     }
+    if (answer !== null) checkClaimValue(answer, "paths.answer");
     const last = edges[edges.length - 1];
     const consistent =
       completion?.state === "complete"
