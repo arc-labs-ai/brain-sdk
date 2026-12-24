@@ -529,3 +529,27 @@ def test_an_optional_id_array_is_null_or_an_id_array() -> None:
         t.SubscriptionFilter.from_map({**body, "spaces": _ID})
     with pytest.raises(ValueError, match="unknown MemoryKind discriminant: 3"):
         t.SubscriptionFilter.from_map({**body, "kinds": [0, 3]})
+
+
+# --- statement and relation evidence --------------------------------------------
+
+
+def test_evidence_is_inline_memory_ids_each_a_16_byte_byte_string() -> None:
+    evidence = t.EvidenceRef.inline([_ID, bytes(16)])
+    assert evidence.to_cbor_value() == {"Inline": [_ID, bytes(16)]}
+    assert t.EvidenceRef.from_cbor_value({"Inline": [_ID]}) == t.EvidenceRef.inline([_ID])
+    for bad in ([_ID[:15]], [list(_ID)], [_ID.hex()]):
+        with pytest.raises(ValueError, match="must be a 16-byte identifier"):
+            t.EvidenceRef.inline(bad)
+        with pytest.raises(ValueError, match="must be a 16-byte identifier"):
+            t.EvidenceRef.from_cbor_value({"Inline": bad})
+
+
+def test_evidence_refuses_a_flat_byte_buffer_and_any_form_but_inline() -> None:
+    with pytest.raises(TypeError, match="Inline evidence must be a list"):
+        t.EvidenceRef("Inline", _ID)
+    with pytest.raises(ValueError, match="evidence is Inline"):
+        t.EvidenceRef("Overflow", [_ID])
+    for bad in ({"Overflow": _ID}, {"Inline": [_ID], "Overflow": _ID}, [_ID]):
+        with pytest.raises(ValueError, match="evidence must be a map holding only Inline"):
+            t.EvidenceRef.from_cbor_value(bad)

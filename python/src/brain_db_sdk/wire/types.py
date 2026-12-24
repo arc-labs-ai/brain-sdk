@@ -9241,34 +9241,33 @@ class StatementObject:
 
 @dataclass
 class EvidenceRef:
-    """Externally-tagged evidence reference. ``Inline`` is a list of 16-byte
-    byte-string memory ids; ``Overflow`` is a single 16-byte byte string.
+    """Evidence a statement or relation rests on: ``{"Inline": [id, ...]}``,
+    the 16-byte ids of its source memories, each a CBOR byte string. Inline is
+    the only form the engine reads.
     """
 
     variant: str
-    value: object
+    value: list[bytes]
+
+    def __post_init__(self) -> None:
+        if self.variant != "Inline":
+            raise ValueError("evidence is Inline: a list of 16-byte memory ids")
+        if not isinstance(self.value, (list, tuple)):
+            raise TypeError("Inline evidence must be a list of 16-byte memory ids")
+        self.value = [_wire_uuid(id_, "evidence id") for id_ in self.value]
 
     @classmethod
-    def inline(cls, ids: list[bytes]) -> EvidenceRef:
+    def inline(cls, ids: Sequence[bytes]) -> EvidenceRef:
         return cls("Inline", list(ids))
 
-    @classmethod
-    def overflow(cls, id_: bytes) -> EvidenceRef:
-        return cls("Overflow", id_)
-
     def to_cbor_value(self) -> dict[str, Any]:
-        if self.variant == "Inline":
-            if not isinstance(self.value, (bytes, list)):
-                raise TypeError(f"Inline evidence must be bytes or a list, got {type(self.value)}")
-            return {"Inline": list(self.value)}
-        return {"Overflow": self.value}
+        return {"Inline": list(self.value)}
 
     @classmethod
-    def from_cbor_value(cls, v: dict) -> EvidenceRef:
-        ((variant, value),) = v.items()
-        if variant == "Inline":
-            return cls("Inline", list(value))
-        return cls("Overflow", value)
+    def from_cbor_value(cls, v: object) -> EvidenceRef:
+        if type(v) is not dict or set(v) != {"Inline"}:
+            raise ValueError("evidence must be a map holding only Inline")
+        return cls("Inline", _wire_list(v["Inline"], "evidence", _wire_uuid))
 
 
 @dataclass
