@@ -166,6 +166,146 @@ def test_a_planned_read_reaches_the_recall_trace() -> None:
     assert (second.rows_visited, second.planned) == (None, None)
 
 
+def test_recall_trace_decodes_relevance_and_multihop_evidence_with_decimal_ids() -> None:
+    memory = str((1 << 128) - 1)
+    anchor = "7"
+    entity = "06060606-0606-0606-0606-060606060606"
+
+    def section(row: dict[str, Any]) -> dict[str, Any]:
+        return {"observed": 2, "rows": [row], "truncated": True}
+
+    traced = trace()
+    traced["diagnostics"]["relevance"] = {
+        "verdict": "no_match",
+        "memory_scale": {"answering": 7, "other": 13, "floor": 0.75},
+        "question_scale": {"answering": 5, "other": 11, "floor": None},
+        "statement_scale": None,
+        "hits": [
+            {
+                "memory_id": memory,
+                "cosine": 0.5,
+                "memory": 0.125,
+                "question_cosine": 0.25,
+                "question": 0.125,
+                "statement_cosine": -0.25,
+                "statement": 0.0,
+                "terms": 0.0,
+                "structured": False,
+                "confidence": 0.125,
+            },
+            {
+                "memory_id": anchor,
+                "cosine": None,
+                "memory": None,
+                "question_cosine": None,
+                "question": None,
+                "statement_cosine": None,
+                "statement": None,
+                "terms": None,
+                "structured": False,
+                "confidence": 0.25,
+            },
+        ],
+    }
+    traced["diagnostics"]["multihop"] = {
+        "identity": {
+            "build_id": "revision",
+            "query_id": "00000000000000000000000000000001",
+            "namespace_id": "02020202-0202-0202-0202-020202020202",
+            "space_id": "03030303-0303-0303-0303-030303030303",
+            "generation_id": "04040404-0404-0404-0404-040404040404",
+            "records_frontier": 12,
+            "overlay": {"transaction_id": "05050505-0505-0505-0505-050505050505", "frontier": 14},
+        },
+        "slots": section(
+            {
+                "kind": "subject",
+                "operand": 0,
+                "direction": 1,
+                "resolution": {"status": "resolved", "value": entity},
+            }
+        ),
+        "clauses": section(
+            {
+                "lane": "hype",
+                "field": "question",
+                "occurrence": "optional",
+                "kind": {"kind": "term"},
+                "label": "warfarin",
+            }
+        ),
+        "lanes": section({"lane": "hype", "work": "candidates", "ceiling": 48, "consumed": 12}),
+        "ranks": section({"memory_id": memory, "weighted_rank": 1}),
+        "dispositions": section(
+            {
+                "lane": "hype",
+                "admission": {"status": "admitted"},
+                "count": 1,
+                "source_memory_id": memory,
+                "evidence": {"memory": anchor},
+            }
+        ),
+        "coverage": section(
+            {
+                "memory_id": memory,
+                "window_anchor_id": anchor,
+                "decision": "adds_evidence",
+                "new_evidence": section({"memory": memory}),
+            }
+        ),
+        "hydration": section(
+            {
+                "window_anchor_id": anchor,
+                "outcome": "returned",
+                "tokens_used": 15,
+                "witnesses": section({"memory_id": memory, "span": {"start": 1, "end": 7}}),
+            }
+        ),
+    }
+    result = RecallResult.from_dict(recall_response(trace=traced))
+    assert result.trace is not None
+    diagnostics = result.trace.diagnostics
+    relevance = diagnostics.relevance
+    assert relevance is not None and relevance.verdict == "no_match"
+    assert relevance.memory_scale is not None
+    assert (relevance.memory_scale.answering, relevance.memory_scale.other) == (7, 13)
+    assert relevance.memory_scale.floor == 0.75
+    assert relevance.question_scale is not None and relevance.question_scale.floor is None
+    assert relevance.statement_scale is None
+    assert [hit.memory_id for hit in relevance.hits] == [memory, anchor]
+    assert relevance.hits[0].statement_cosine == -0.25
+    assert relevance.hits[1].confidence == 0.25
+
+    multihop = diagnostics.multihop
+    assert multihop is not None
+    assert multihop.identity.overlay is not None and multihop.identity.overlay.frontier == 14
+    assert multihop.slots is not None
+    resolution = multihop.slots.rows[0]["resolution"]
+    assert resolution.status == "resolved" and resolution.value == entity
+    assert multihop.clauses is not None and multihop.clauses.rows[0].label == "warfarin"
+    assert multihop.lanes is not None and multihop.lanes.rows[0].ceiling == 48
+    assert multihop.ranks is not None
+    assert multihop.ranks.observed == 2 and multihop.ranks.truncated
+    assert (multihop.ranks.rows[0].memory_id, multihop.ranks.rows[0].weighted_rank) == (memory, 1)
+    assert multihop.dispositions is not None
+    disposition = multihop.dispositions.rows[0]
+    assert disposition.source_memory_id == memory and disposition.evidence == {"memory": anchor}
+    assert multihop.coverage is not None
+    coverage = multihop.coverage.rows[0]
+    assert coverage.window_anchor_id == anchor and coverage.new_evidence is not None
+    assert coverage.new_evidence.rows == [{"memory": memory}]
+    assert multihop.hydration is not None and multihop.hydration.rows[0].witnesses is not None
+    witness = multihop.hydration.rows[0].witnesses.rows[0]
+    assert (witness.memory_id, witness.span.start, witness.span.end) == (memory, 1, 7)
+
+
+def test_recall_trace_leaves_unreported_relevance_and_multihop_empty() -> None:
+    result = RecallResult.from_dict(recall_response(trace=trace()))
+    assert result.trace is not None
+    assert result.trace.diagnostics.relevance is None
+    assert result.trace.diagnostics.multihop is None
+
+
 def test_space_read_fields_follow_the_edge_order() -> None:
     names = list(RecallTraceSpaceRead.__dataclass_fields__)
     assert names == [

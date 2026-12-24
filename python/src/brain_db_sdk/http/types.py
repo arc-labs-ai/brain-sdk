@@ -25,15 +25,28 @@ from brain_db_sdk._assertion_receipt import (
 from brain_db_sdk.wire.types import (
     MAX_PARTICIPANTS,
     AgentKindWire,
+    AmbiguousTraceSlot,
     AssertionProperty,
     ExtractionMode,
     GenericRelationSlot,
     LifecycleFailureCause,
     LifecycleStage,
     QuantityBound,
+    RecallTraceAdmission,
+    RecallTraceClause,
+    RecallTraceCoverageDecision,
+    RecallTraceHydrationOutcome,
     RecallTraceLane,
+    RecallTraceLaneBudget,
+    RecallTraceSlotResolution,
     ReferenceBasis,
+    ResolvedTraceSlot,
     SourceKindWire,
+    TraceDocumentKind,
+    TraceReadBackend,
+    TraceSpan,
+    TraceTimeBounds,
+    UnknownTraceSlot,
 )
 
 from .metadata import HttpMetadata, result_metadata
@@ -956,8 +969,8 @@ class RecallClaimRelation:
 
 @dataclass(frozen=True)
 class RecallEntityValue:
-    """A resolved entity and at most two of its classes (``dog``,
-    ``tournament``)."""
+    """A resolved entity and at most two of its classes (warfarin has class
+    ``anticoagulant``)."""
 
     entity: RecallEntityRef
     classes: tuple[str, ...]
@@ -6397,6 +6410,355 @@ class RecallTraceScore:
 
 
 @dataclass
+class RecallTraceCosineScale:
+    """The cosine population sizes and the least cosine that reaches half confidence."""
+
+    answering: int
+    other: int
+    floor: Optional[float]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceCosineScale:
+        return cls(d["answering"], d["other"], d.get("floor"))
+
+
+@dataclass
+class RecallTraceHitEvidence:
+    """The evidence for a judged candidate, identified by a decimal memory ID."""
+
+    memory_id: str
+    cosine: Optional[float]
+    memory: Optional[float]
+    question_cosine: Optional[float]
+    question: Optional[float]
+    statement_cosine: Optional[float]
+    statement: Optional[float]
+    terms: Optional[float]
+    structured: bool
+    confidence: float
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceHitEvidence:
+        return cls(
+            memory_id=_memory_id_decimal(d["memory_id"], "memory_id"),
+            cosine=d.get("cosine"),
+            memory=d.get("memory"),
+            question_cosine=d.get("question_cosine"),
+            question=d.get("question"),
+            statement_cosine=d.get("statement_cosine"),
+            statement=d.get("statement"),
+            terms=d.get("terms"),
+            structured=d["structured"],
+            confidence=d["confidence"],
+        )
+
+
+@dataclass
+class RecallTraceRelevance:
+    """The measured scales and the evidence of each judged candidate in rank order."""
+
+    verdict: Relevance
+    memory_scale: Optional[RecallTraceCosineScale]
+    question_scale: Optional[RecallTraceCosineScale]
+    statement_scale: Optional[RecallTraceCosineScale]
+    hits: list[RecallTraceHitEvidence]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceRelevance:
+        return cls(
+            verdict=decode(Relevance, d["verdict"]),
+            memory_scale=_optional(d, "memory_scale", RecallTraceCosineScale.from_dict),
+            question_scale=_optional(d, "question_scale", RecallTraceCosineScale.from_dict),
+            statement_scale=_optional(d, "statement_scale", RecallTraceCosineScale.from_dict),
+            hits=[RecallTraceHitEvidence.from_dict(hit) for hit in d["hits"]],
+        )
+
+
+@dataclass
+class RecallTraceSection(Generic[T]):
+    """The observations kept from one section and the total seen."""
+
+    observed: int
+    rows: list[T]
+    truncated: bool
+
+    @classmethod
+    def from_dict(
+        cls, d: dict[str, Any], read_row: Callable[[dict[str, Any]], T]
+    ) -> RecallTraceSection[T]:
+        return cls(d["observed"], [read_row(row) for row in d["rows"]], d["truncated"])
+
+
+@dataclass
+class RecallTraceOverlay:
+    transaction_id: str
+    frontier: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceOverlay:
+        return cls(d["transaction_id"], d["frontier"])
+
+
+@dataclass
+class RecallTraceIdentity:
+    build_id: str
+    query_id: str
+    namespace_id: str
+    space_id: str
+    generation_id: str
+    records_frontier: int
+    overlay: Optional[RecallTraceOverlay] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceIdentity:
+        return cls(
+            build_id=d["build_id"],
+            query_id=d["query_id"],
+            namespace_id=d["namespace_id"],
+            space_id=d["space_id"],
+            generation_id=d["generation_id"],
+            records_frontier=d["records_frontier"],
+            overlay=_optional(d, "overlay", RecallTraceOverlay.from_dict),
+        )
+
+
+class _TraceSlotDirection(TypedDict, total=False):
+    direction: int
+
+
+class _TraceSubjectSlot(_TraceSlotDirection):
+    kind: Literal["subject"]
+    operand: int
+    resolution: RecallTraceSlotResolution[str]
+
+
+class _TraceNumericSlot(TypedDict):
+    kind: Literal["relation", "answer_type", "shape"]
+    resolution: RecallTraceSlotResolution[int]
+
+
+class _TraceTimeSlot(TypedDict):
+    kind: Literal["time"]
+    resolution: RecallTraceSlotResolution[TraceTimeBounds]
+
+
+RecallTraceSlot = Union[_TraceSubjectSlot, _TraceNumericSlot, _TraceTimeSlot]
+
+
+def _recall_trace_slot_resolution(
+    d: dict[str, Any], read_value: Callable[[Any], _Value]
+) -> RecallTraceSlotResolution[_Value]:
+    match d["status"]:
+        case "unknown":
+            return UnknownTraceSlot()
+        case "ambiguous":
+            return AmbiguousTraceSlot(_uint(d["matches"], 64, "matches"))
+        case "resolved":
+            return ResolvedTraceSlot(read_value(d["value"]))
+        case _:
+            raise ValueError("invalid recall trace slot resolution")
+
+
+def _recall_trace_slot(d: dict[str, Any]) -> RecallTraceSlot:
+    kind = d["kind"]
+    resolution = d["resolution"]
+    match kind:
+        case "subject":
+            slot = _TraceSubjectSlot(
+                kind=kind,
+                operand=_uint(d["operand"], 32, "operand"),
+                resolution=_recall_trace_slot_resolution(
+                    resolution, lambda value: _list_string(value, "subject")
+                ),
+            )
+            if "direction" in d:
+                slot["direction"] = d["direction"]
+            return slot
+        case "time":
+            return {
+                "kind": kind,
+                "resolution": _recall_trace_slot_resolution(resolution, TraceTimeBounds.from_map),
+            }
+        case "relation" | "answer_type" | "shape":
+            return {
+                "kind": kind,
+                "resolution": _recall_trace_slot_resolution(
+                    resolution, lambda value: _uint(value, 32, kind)
+                ),
+            }
+        case _:
+            raise ValueError("invalid recall trace slot kind")
+
+
+class _TraceMemoryId(TypedDict):
+    memory: str
+
+
+class _TraceFactId(TypedDict):
+    fact: str
+
+
+class _TraceEventId(TypedDict):
+    event: str
+
+
+class _TraceEpisodeId(TypedDict):
+    episode: str
+
+
+RecallTraceEvidenceId = Union[_TraceMemoryId, _TraceFactId, _TraceEventId, _TraceEpisodeId]
+
+
+def _recall_trace_evidence_id(d: dict[str, Any]) -> RecallTraceEvidenceId:
+    match d:
+        case {"memory": memory} if len(d) == 1:
+            return {"memory": _memory_id_decimal(memory, "memory")}
+        case {"fact": str(fact)} if len(d) == 1:
+            return {"fact": fact}
+        case {"event": str(event)} if len(d) == 1:
+            return {"event": event}
+        case {"episode": str(episode)} if len(d) == 1:
+            return {"episode": episode}
+        case _:
+            raise ValueError("invalid recall trace evidence ID")
+
+
+@dataclass
+class RecallTraceDisposition:
+    lane: RecallTraceLane
+    admission: RecallTraceAdmission
+    count: int
+    source_memory_id: Optional[str] = None
+    document_id: Optional[str] = None
+    document_kind: Optional[TraceDocumentKind] = None
+    evidence: Optional[RecallTraceEvidenceId] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceDisposition:
+        source = d.get("source_memory_id")
+        return cls(
+            lane=d["lane"],
+            admission=d["admission"],
+            count=d["count"],
+            source_memory_id=None
+            if source is None
+            else _memory_id_decimal(source, "source_memory_id"),
+            document_id=d.get("document_id"),
+            document_kind=d.get("document_kind"),
+            evidence=_optional(d, "evidence", _recall_trace_evidence_id),
+        )
+
+
+@dataclass
+class RecallTraceRanks:
+    memory_id: str
+    backend: Optional[TraceReadBackend] = None
+    lane: Optional[RecallTraceLane] = None
+    raw_rank: Optional[int] = None
+    fused_rank: Optional[int] = None
+    weighted_rank: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceRanks:
+        return cls(
+            memory_id=_memory_id_decimal(d["memory_id"], "memory_id"),
+            backend=d.get("backend"),
+            lane=d.get("lane"),
+            raw_rank=d.get("raw_rank"),
+            fused_rank=d.get("fused_rank"),
+            weighted_rank=d.get("weighted_rank"),
+        )
+
+
+@dataclass
+class RecallTraceCoverageRow:
+    memory_id: str
+    window_anchor_id: str
+    decision: RecallTraceCoverageDecision
+    new_evidence: Optional[RecallTraceSection[RecallTraceEvidenceId]] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceCoverageRow:
+        return cls(
+            memory_id=_memory_id_decimal(d["memory_id"], "memory_id"),
+            window_anchor_id=_memory_id_decimal(d["window_anchor_id"], "window_anchor_id"),
+            decision=d["decision"],
+            new_evidence=_optional(
+                d,
+                "new_evidence",
+                lambda section: RecallTraceSection.from_dict(section, _recall_trace_evidence_id),
+            ),
+        )
+
+
+@dataclass
+class RecallTraceCitation:
+    memory_id: str
+    span: TraceSpan
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceCitation:
+        return cls(_memory_id_decimal(d["memory_id"], "memory_id"), TraceSpan.from_map(d["span"]))
+
+
+@dataclass
+class RecallTraceHydration:
+    window_anchor_id: str
+    outcome: RecallTraceHydrationOutcome
+    tokens_used: int
+    witnesses: Optional[RecallTraceSection[RecallTraceCitation]] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceHydration:
+        return cls(
+            window_anchor_id=_memory_id_decimal(d["window_anchor_id"], "window_anchor_id"),
+            outcome=d["outcome"],
+            tokens_used=d["tokens_used"],
+            witnesses=_optional(
+                d,
+                "witnesses",
+                lambda section: RecallTraceSection.from_dict(
+                    section, RecallTraceCitation.from_dict
+                ),
+            ),
+        )
+
+
+@dataclass
+class MultihopRecallTrace:
+    """Bounded observations from the multihop recall pipeline."""
+
+    identity: RecallTraceIdentity
+    slots: Optional[RecallTraceSection[RecallTraceSlot]] = None
+    clauses: Optional[RecallTraceSection[RecallTraceClause]] = None
+    lanes: Optional[RecallTraceSection[RecallTraceLaneBudget]] = None
+    dispositions: Optional[RecallTraceSection[RecallTraceDisposition]] = None
+    ranks: Optional[RecallTraceSection[RecallTraceRanks]] = None
+    coverage: Optional[RecallTraceSection[RecallTraceCoverageRow]] = None
+    hydration: Optional[RecallTraceSection[RecallTraceHydration]] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MultihopRecallTrace:
+        def read_section(
+            key: str, read_row: Callable[[dict[str, Any]], _Value]
+        ) -> Optional[RecallTraceSection[_Value]]:
+            return _optional(
+                d, key, lambda section: RecallTraceSection.from_dict(section, read_row)
+            )
+
+        return cls(
+            identity=RecallTraceIdentity.from_dict(d["identity"]),
+            slots=read_section("slots", _recall_trace_slot),
+            clauses=read_section("clauses", RecallTraceClause.from_map),
+            lanes=read_section("lanes", RecallTraceLaneBudget.from_map),
+            dispositions=read_section("dispositions", RecallTraceDisposition.from_dict),
+            ranks=read_section("ranks", RecallTraceRanks.from_dict),
+            coverage=read_section("coverage", RecallTraceCoverageRow.from_dict),
+            hydration=read_section("hydration", RecallTraceHydration.from_dict),
+        )
+
+
+@dataclass
 class RecallTraceDiagnostics:
     lexical_terms: list[str]
     scorer_promotions: list[RecallTraceScorerPromotion]
@@ -6407,6 +6769,9 @@ class RecallTraceDiagnostics:
     #: Parts of the response's evidence a read fault left out; empty when it
     #: carries every claim and set the recall read.
     omitted_evidence: list[RecallTraceEvidencePart]
+    multihop: Optional[MultihopRecallTrace] = None
+    #: How a passage recall judged whether it found an answer.
+    relevance: Optional[RecallTraceRelevance] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -6422,6 +6787,8 @@ class RecallTraceDiagnostics:
             omitted_evidence=[
                 decode(RecallTraceEvidencePart, part) for part in data["omitted_evidence"]
             ],
+            multihop=_optional(data, "multihop", MultihopRecallTrace.from_dict),
+            relevance=_optional(data, "relevance", RecallTraceRelevance.from_dict),
         )
 
 

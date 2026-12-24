@@ -4878,8 +4878,8 @@ class ClaimRelation:
 
 @dataclass
 class ClaimEntityValue:
-    """A resolved entity and its classes (``dog``, ``tournament``), at most
-    ``MAX_VALUE_CLASSES``."""
+    """A resolved entity and up to ``MAX_VALUE_CLASSES`` of its classes
+    (warfarin has class ``anticoagulant``)."""
 
     entity: EntityRef
     classes: list[str]

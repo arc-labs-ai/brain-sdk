@@ -207,7 +207,7 @@ pub enum PropertyCardinalityWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClaimValueWire {
-    /// A resolved entity and its classes (`dog`, `tournament`).
+    /// A resolved entity and its classes (warfarin has class `anticoagulant`).
     Entity {
         entity: EntityRefWire,
         classes: Capped<String, MAX_VALUE_CLASSES>,

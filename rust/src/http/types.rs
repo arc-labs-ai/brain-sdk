@@ -895,9 +895,204 @@ http_object! {
         pub graph_seed_ids: Vec<String>,
         pub graph_peer_ids: Vec<String>,
         pub graph_truncations: u64,
+        /// Bounded diagnostics for the multihop recall pipeline.
+        #[serde(default)]
+        pub multihop: Option<MultihopRecallTrace>,
+        /// How a passage recall judged whether it found an answer.
+        #[serde(default)]
+        pub relevance: Option<RecallTraceRelevance>,
         /// Parts of the response's evidence a read fault left out; empty when it
         /// carries every claim and set the recall read.
         pub omitted_evidence: Vec<RecallTraceEvidencePart>,
+    }
+}
+
+http_object! {
+    /// Bounded observations from the multihop recall pipeline.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct MultihopRecallTrace {
+        pub identity: RecallTraceIdentity,
+        pub slots: Option<RecallTraceSection<RecallTraceSlot>>,
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub clauses: Option<RecallTraceSection<crate::wire::types::RecallTraceClause>>,
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub lanes: Option<RecallTraceSection<crate::wire::types::RecallTraceLaneBudget>>,
+        pub dispositions: Option<RecallTraceSection<RecallTraceDisposition>>,
+        pub ranks: Option<RecallTraceSection<RecallTraceRanks>>,
+        pub coverage: Option<RecallTraceSection<RecallTraceCoverageRow>>,
+        pub hydration: Option<RecallTraceSection<RecallTraceHydration>>,
+    }
+}
+
+http_object! {
+    /// The observations kept from one section and the total seen.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceSection<T> {
+        pub observed: u64,
+        pub rows: Vec<T>,
+        pub truncated: bool,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceIdentity {
+        pub build_id: String,
+        pub query_id: String,
+        pub namespace_id: String,
+        pub space_id: String,
+        pub generation_id: String,
+        pub records_frontier: u64,
+        pub overlay: Option<RecallTraceOverlay>,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceOverlay {
+        pub transaction_id: String,
+        pub frontier: u64,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum RecallTraceSlot {
+        Subject {
+            operand: u32,
+            #[serde(default, deserialize_with = "object_shape::wire")]
+            direction: Option<crate::wire::types::EdgeDirectionWire>,
+            #[serde(deserialize_with = "object_shape::wire")]
+            resolution: crate::wire::types::RecallTraceSlotResolution<String>,
+        },
+        Relation {
+            #[serde(deserialize_with = "object_shape::wire")]
+            resolution: crate::wire::types::RecallTraceSlotResolution<u32>,
+        },
+        AnswerType {
+            #[serde(deserialize_with = "object_shape::wire")]
+            resolution: crate::wire::types::RecallTraceSlotResolution<u32>,
+        },
+        Time {
+            #[serde(deserialize_with = "object_shape::wire")]
+            resolution: crate::wire::types::RecallTraceSlotResolution<crate::wire::types::TraceTimeBounds>,
+        },
+        Shape {
+            #[serde(deserialize_with = "object_shape::wire")]
+            resolution: crate::wire::types::RecallTraceSlotResolution<crate::wire::types::WantWire>,
+        },
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RecallTraceEvidenceId {
+        Memory(String),
+        Fact(String),
+        Event(String),
+        Episode(String),
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceRanks {
+        pub memory_id: String,
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub backend: Option<crate::wire::types::TraceReadBackend>,
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub lane: Option<RecallTraceLane>,
+        pub raw_rank: Option<u32>,
+        pub fused_rank: Option<u32>,
+        pub weighted_rank: Option<u32>,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceCoverageRow {
+        pub memory_id: String,
+        pub window_anchor_id: String,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub decision: crate::wire::types::RecallTraceCoverageDecision,
+        pub new_evidence: Option<RecallTraceSection<RecallTraceEvidenceId>>,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceHydration {
+        pub window_anchor_id: String,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub outcome: crate::wire::types::RecallTraceHydrationOutcome,
+        pub tokens_used: u64,
+        pub witnesses: Option<RecallTraceSection<RecallTraceCitation>>,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceCitation {
+        pub memory_id: String,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub span: crate::wire::types::TraceSpan,
+    }
+}
+
+http_object! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RecallTraceDisposition {
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub lane: RecallTraceLane,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub admission: crate::wire::types::RecallTraceAdmission,
+        pub count: u64,
+        pub source_memory_id: Option<String>,
+        pub document_id: Option<String>,
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub document_kind: Option<crate::wire::types::TraceDocumentKind>,
+        pub evidence: Option<RecallTraceEvidenceId>,
+    }
+}
+
+http_object! {
+    /// The measured scales and the evidence of each judged candidate in rank order.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RecallTraceRelevance {
+        pub verdict: Relevance,
+        pub memory_scale: Option<RecallTraceCosineScale>,
+        pub question_scale: Option<RecallTraceCosineScale>,
+        pub statement_scale: Option<RecallTraceCosineScale>,
+        pub hits: Vec<RecallTraceHitEvidence>,
+    }
+}
+
+http_object! {
+    /// The cosine population sizes and the least cosine that reaches half confidence.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RecallTraceCosineScale {
+        pub answering: u32,
+        pub other: u32,
+        pub floor: Option<f32>,
+    }
+}
+
+http_object! {
+    /// The evidence for a judged candidate, identified by a decimal memory ID.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RecallTraceHitEvidence {
+        pub memory_id: String,
+        pub cosine: Option<f32>,
+        pub memory: Option<f32>,
+        pub question_cosine: Option<f32>,
+        pub question: Option<f32>,
+        pub statement_cosine: Option<f32>,
+        pub statement: Option<f32>,
+        pub terms: Option<f32>,
+        pub structured: bool,
+        pub confidence: f32,
     }
 }
 
@@ -2179,7 +2374,7 @@ http_object! {
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum RecallClaimValue {
-        /// A resolved entity and at most two of its classes (`dog`, `tournament`).
+        /// A resolved entity and at most two of its classes (warfarin has class `anticoagulant`).
         Entity {
             entity: RecallEntityRef,
             #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_VALUE_CLASSES>")]
@@ -5680,6 +5875,7 @@ mod recall_trace_tests {
         RecallTraceWalkStop, Relevance, ResolutionOutcome, RetrieverName, ShapeDisposition,
         TraceItemKind, TrustTier, Want, MAX_RECALL_PATHS, MAX_RECALL_PATH_EDGES,
     };
+    use serde_json::json;
 
     /// The trace is several KB per call, so the field is opt-in AND absent
     /// from the body when it is not asked for — a hot path's request is
@@ -5746,9 +5942,7 @@ mod recall_trace_tests {
         );
     }
 
-    #[test]
-    fn trace_decodes_as_an_object_with_names_and_hedge_fields() {
-        let raw = r#"{
+    const RECALL_TRACE_BODY: &str = r#"{
                 "shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
                 "sets":[],"paths":[],"is_final":true,"cumulative_count":0,
@@ -5774,7 +5968,10 @@ mod recall_trace_tests {
                         "reads":3,"elapsed_us":420,"slowest_read_us":180,"paths":[{"complete":false,"reserved":0}]}
                 }
             }"#;
-        let result: RecallResult = serde_json::from_str(raw).expect("decode recall");
+
+    #[test]
+    fn trace_decodes_as_an_object_with_names_and_hedge_fields() {
+        let result: RecallResult = serde_json::from_str(RECALL_TRACE_BODY).expect("decode recall");
         assert!(serde_json::from_str::<Coverage>(r#""unknown""#).is_err());
         assert!(serde_json::from_str::<ClaimState>(r#""unknown""#).is_err());
         assert!(result.claims_next_cursor.is_none());
@@ -5822,6 +6019,111 @@ mod recall_trace_tests {
                 reserved: 0,
             }]
         );
+    }
+
+    #[test]
+    fn recall_trace_decodes_relevance_and_multihop_evidence_with_decimal_ids() {
+        let memory = u128::MAX.to_string();
+        let entity = "06060606-0606-0606-0606-060606060606";
+        let mut body: serde_json::Value = serde_json::from_str(RECALL_TRACE_BODY).unwrap();
+        body["trace"]["diagnostics"]["relevance"] = json!({
+            "verdict": "no_match",
+            "memory_scale": {"answering": 7, "other": 13, "floor": 0.75},
+            "question_scale": {"answering": 5, "other": 11, "floor": null},
+            "statement_scale": null,
+            "hits": [
+                {"memory_id": memory, "cosine": 0.5, "memory": 0.125,
+                 "question_cosine": 0.25, "question": 0.125, "statement_cosine": -0.25,
+                 "statement": 0.0, "terms": 0.0, "structured": false, "confidence": 0.125},
+                {"memory_id": "7", "cosine": null, "memory": null, "question_cosine": null,
+                 "question": null, "statement_cosine": null, "statement": null, "terms": null,
+                 "structured": false, "confidence": 0.25}
+            ]
+        });
+        let section = |row| json!({"observed": 2, "truncated": true, "rows": [row]});
+        body["trace"]["diagnostics"]["multihop"] = json!({
+            "identity": {
+                "build_id": "revision", "query_id": "00000000000000000000000000000001",
+                "namespace_id": "02020202-0202-0202-0202-020202020202",
+                "space_id": "03030303-0303-0303-0303-030303030303",
+                "generation_id": "04040404-0404-0404-0404-040404040404", "records_frontier": 12,
+                "overlay": {"transaction_id": "05050505-0505-0505-0505-050505050505", "frontier": 14}
+            },
+            "slots": section(json!({"kind": "subject", "operand": 0, "direction": 1,
+                "resolution": {"status": "resolved", "value": entity}})),
+            "clauses": section(json!({"lane": "hype", "field": "question", "occurrence": "optional",
+                "kind": {"kind": "term"}, "label": "warfarin"})),
+            "lanes": section(json!({"lane": "hype", "work": "candidates", "ceiling": 48, "consumed": 12})),
+            "ranks": section(json!({"memory_id": memory, "weighted_rank": 1})),
+            "dispositions": section(json!({"lane": "hype", "admission": {"status": "admitted"},
+                "count": 1, "source_memory_id": memory, "evidence": {"memory": memory}})),
+            "coverage": section(json!({"memory_id": memory, "window_anchor_id": "7",
+                "decision": "adds_evidence", "new_evidence": section(json!({"memory": memory}))})),
+            "hydration": section(json!({"window_anchor_id": "7", "outcome": "returned", "tokens_used": 15,
+                "witnesses": section(json!({"memory_id": memory, "span": {"start": 1, "end": 7}}))}))
+        });
+
+        let recall: RecallResult = serde_json::from_value(body).expect("decode recall");
+        let diagnostics = recall.trace.unwrap().diagnostics;
+        let relevance = diagnostics.relevance.unwrap();
+        assert_eq!(relevance.verdict, Relevance::NoMatch);
+        assert_eq!(
+            relevance.memory_scale,
+            Some(super::RecallTraceCosineScale {
+                answering: 7,
+                other: 13,
+                floor: Some(0.75),
+            })
+        );
+        assert_eq!(relevance.question_scale.unwrap().floor, None);
+        assert!(relevance.statement_scale.is_none());
+        assert_eq!(relevance.hits[0].memory_id, memory);
+        assert_eq!(relevance.hits[0].statement_cosine, Some(-0.25));
+        assert_eq!(relevance.hits[1].memory_id, "7");
+        assert_eq!(relevance.hits[1].confidence.to_bits(), 0.25_f32.to_bits());
+
+        let multihop = diagnostics.multihop.unwrap();
+        assert_eq!(multihop.identity.overlay.unwrap().frontier, 14);
+        assert!(
+            matches!(&multihop.slots.unwrap().rows[0], super::RecallTraceSlot::Subject {
+            resolution: crate::wire::types::RecallTraceSlotResolution::Resolved { value }, ..
+        } if value == entity)
+        );
+        assert_eq!(
+            multihop.clauses.unwrap().rows[0].label.as_deref(),
+            Some("warfarin")
+        );
+        assert_eq!(multihop.lanes.unwrap().rows[0].ceiling, 48);
+        let ranks = multihop.ranks.unwrap();
+        assert!(ranks.truncated);
+        assert_eq!(ranks.observed, 2);
+        assert_eq!(ranks.rows[0].memory_id, memory);
+        assert_eq!(ranks.rows[0].weighted_rank, Some(1));
+        let dispositions = multihop.dispositions.unwrap();
+        assert_eq!(
+            dispositions.rows[0].source_memory_id.as_deref(),
+            Some(memory.as_str())
+        );
+        let evidence = super::RecallTraceEvidenceId::Memory(memory.clone());
+        assert_eq!(dispositions.rows[0].evidence.as_ref(), Some(&evidence));
+        let coverage = multihop.coverage.unwrap();
+        assert_eq!(coverage.rows[0].window_anchor_id, "7");
+        assert_eq!(
+            coverage.rows[0].new_evidence.as_ref().unwrap().rows,
+            [evidence]
+        );
+        let hydration = multihop.hydration.unwrap();
+        let witness = &hydration.rows[0].witnesses.as_ref().unwrap().rows[0];
+        assert_eq!(witness.memory_id, memory);
+        assert_eq!((witness.span.start(), witness.span.end()), (1, 7));
+    }
+
+    #[test]
+    fn recall_trace_leaves_unreported_relevance_and_multihop_empty() {
+        let recall: RecallResult = serde_json::from_str(RECALL_TRACE_BODY).expect("decode recall");
+        let diagnostics = recall.trace.unwrap().diagnostics;
+        assert!(diagnostics.relevance.is_none());
+        assert!(diagnostics.multihop.is_none());
     }
 
     fn recall_with_paths(paths: &str) -> Result<RecallResult, serde_json::Error> {

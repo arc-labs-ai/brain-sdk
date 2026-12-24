@@ -10,6 +10,16 @@ import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
+import type {
+  RecallTraceAdmission,
+  RecallTraceClause,
+  RecallTraceCoverageDecision,
+  RecallTraceHydrationOutcome,
+  RecallTraceLaneBudget as WireRecallTraceLaneBudget,
+  TraceDocumentKind,
+  TraceReadBackend,
+  TraceSpan,
+} from "../wire/types.js";
 import { BrainHttpError } from "./errors.js";
 import {
   checkRelationQualifiers,
@@ -752,7 +762,7 @@ export type RecallClaimRelation =
 
 /** The value a claim states, by `type`. */
 export type RecallClaimValue =
-  /** A resolved entity and at most two of its classes (`dog`, `tournament`). */
+  /** A resolved entity and at most two of its classes (warfarin has class `anticoagulant`). */
   | { type: "entity"; entity: RecallEntityRef; classes: string[] }
   /** Text the claim states as written. */
   | { type: "literal"; text: string }
@@ -1052,6 +1062,140 @@ export interface RecallTraceScore {
   rankAfterDiversity: number | null;
 }
 
+export interface RecallTraceCosineScale {
+  answering: number;
+  other: number;
+  floor: number | null;
+}
+
+/** The evidence for a judged candidate, identified by a decimal memory ID. */
+export interface RecallTraceHitEvidence {
+  memoryId: string;
+  cosine: number | null;
+  memory: number | null;
+  questionCosine: number | null;
+  question: number | null;
+  statementCosine: number | null;
+  statement: number | null;
+  terms: number | null;
+  structured: boolean;
+  confidence: number;
+}
+
+/** The measured scales and the evidence of each judged candidate in rank order. */
+export interface RecallTraceRelevance {
+  verdict: Exclude<Relevance, "unknown">;
+  memoryScale: RecallTraceCosineScale | null;
+  questionScale: RecallTraceCosineScale | null;
+  statementScale: RecallTraceCosineScale | null;
+  hits: RecallTraceHitEvidence[];
+}
+
+/** The observations kept from one section and the total seen. */
+export interface RecallTraceSection<T> {
+  observed: number | bigint;
+  rows: T[];
+  truncated: boolean;
+}
+
+export interface RecallTraceOverlay {
+  transactionId: string;
+  frontier: number | bigint;
+}
+
+export interface RecallTraceIdentity {
+  buildId: string;
+  queryId: string;
+  namespaceId: string;
+  spaceId: string;
+  generationId: string;
+  recordsFrontier: number | bigint;
+  overlay?: RecallTraceOverlay;
+}
+
+export type RecallTraceSlotResolution<T> =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: number | bigint }
+  | { status: "resolved"; value: T };
+
+export type RecallTraceSlot =
+  | {
+      kind: "subject";
+      operand: number;
+      direction?: 0 | 1;
+      resolution: RecallTraceSlotResolution<string>;
+    }
+  | { kind: "relation" | "answer_type"; resolution: RecallTraceSlotResolution<number> }
+  | {
+      kind: "time";
+      resolution: RecallTraceSlotResolution<{
+        fromUnixNanos?: number | bigint;
+        untilUnixNanos?: number | bigint;
+      }>;
+    }
+  | { kind: "shape"; resolution: RecallTraceSlotResolution<0 | 1 | 2 | 3> };
+
+export type RecallTraceLaneBudget = Omit<WireRecallTraceLaneBudget, "ceiling" | "consumed"> & {
+  ceiling: number | bigint;
+  consumed: number | bigint;
+};
+
+export type RecallTraceEvidenceId =
+  | { memory: string }
+  | { fact: string }
+  | { event: string }
+  | { episode: string };
+
+export interface RecallTraceDisposition {
+  lane: RecallTraceLane;
+  admission: RecallTraceAdmission;
+  count: number | bigint;
+  sourceMemoryId?: string;
+  documentId?: string;
+  documentKind?: TraceDocumentKind;
+  evidence?: RecallTraceEvidenceId;
+}
+
+export interface RecallTraceRanks {
+  memoryId: string;
+  backend?: TraceReadBackend;
+  lane?: RecallTraceLane;
+  rawRank?: number;
+  fusedRank?: number;
+  weightedRank?: number;
+}
+
+export interface RecallTraceCoverageRow {
+  memoryId: string;
+  windowAnchorId: string;
+  decision: RecallTraceCoverageDecision;
+  newEvidence?: RecallTraceSection<RecallTraceEvidenceId>;
+}
+
+export interface RecallTraceCitation {
+  memoryId: string;
+  span: TraceSpan;
+}
+
+export interface RecallTraceHydration {
+  windowAnchorId: string;
+  outcome: RecallTraceHydrationOutcome;
+  tokensUsed: number | bigint;
+  witnesses?: RecallTraceSection<RecallTraceCitation>;
+}
+
+/** Bounded observations from the multihop recall pipeline. */
+export interface MultihopRecallTrace {
+  identity: RecallTraceIdentity;
+  slots?: RecallTraceSection<RecallTraceSlot>;
+  clauses?: RecallTraceSection<RecallTraceClause>;
+  lanes?: RecallTraceSection<RecallTraceLaneBudget>;
+  dispositions?: RecallTraceSection<RecallTraceDisposition>;
+  ranks?: RecallTraceSection<RecallTraceRanks>;
+  coverage?: RecallTraceSection<RecallTraceCoverageRow>;
+  hydration?: RecallTraceSection<RecallTraceHydration>;
+}
+
 export interface RecallTraceDiagnostics {
   lexicalTerms: string[];
   scorerPromotions: RecallTraceScorerPromotion[];
@@ -1059,6 +1203,9 @@ export interface RecallTraceDiagnostics {
   graphSeedIds: string[];
   graphPeerIds: string[];
   graphTruncations: number;
+  multihop?: MultihopRecallTrace;
+  /** How a passage recall judged whether it found an answer. */
+  relevance?: RecallTraceRelevance;
   /** Parts of the response's evidence a read fault left out; empty when it
    * carries every claim and set the recall read. */
   omittedEvidence: RecallTraceEvidencePart[];
