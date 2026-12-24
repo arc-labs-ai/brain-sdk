@@ -7340,6 +7340,11 @@
      "shape": "VectorPathDto"
     },
     {
+     "name": "regime",
+     "serde": {},
+     "shape": "VectorRegimeDto"
+    },
+    {
      "name": "ef",
      "serde": {},
      "shape": "opt(int)"
@@ -12629,6 +12634,9 @@
     },
     {
      "name": "SemanticApproximate"
+    },
+    {
+     "name": "SlotsPartial"
     }
    ]
   },
@@ -14207,6 +14215,28 @@
     },
     {
      "name": "ExactBounded"
+    }
+   ]
+  },
+  "VectorRegimeDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unfiltered"
+    },
+    {
+     "name": "ScanFiltered"
+    },
+    {
+     "name": "OverMatches"
+    },
+    {
+     "name": "MatchAware"
+    },
+    {
+     "name": "Deepened"
     }
    ]
   },
