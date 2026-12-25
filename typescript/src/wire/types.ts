@@ -7556,6 +7556,8 @@ export enum RecallTraceVectorPath {
   /** The estimate does not fit the read's share and no index is ready: rows
    * are scored exactly until the share ends. */
   ExactBounded = 2,
+  /** The disk IVF index is probed at its calibrated depth, with exact reranking. */
+  Ivf = 3,
 }
 
 /** Which rows feed a planned space read and how its filter is applied.
@@ -7579,7 +7581,7 @@ export interface RecallTraceVectorPlan {
   path: RecallTraceVectorPath;
   /** Which rows feed the path and how the read's filter is applied. */
   regime: RecallTraceVectorRegime;
-  /** Probe beam of an `Ann` path; null on an exact path. */
+  /** Probe beam of an `Ann` path. Other paths carry null. */
   ef: number | null;
   /** Committed memory rows the plan counted: the counted matches for an
    * `OverMatches` or `MatchAware` regime, else the space's rows. A

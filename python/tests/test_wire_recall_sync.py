@@ -2,7 +2,7 @@
 its trace carries the rows it visited and the access path its plan chose.
 
 ``RecallDegradedWire`` is closed at ``SLOTS_PARTIAL`` (4),
-``RecallTraceVectorPath`` at ``EXACT_BOUNDED`` (2) and
+``RecallTraceVectorPath`` at ``IVF`` (3) and
 ``RecallTraceVectorRegime`` at ``DEEPENED`` (4); a larger discriminant is
 refused. ``RecallTraceSpaceRead`` encodes its eleven keys in brain-db's order,
 with ``rows_visited`` after ``frames_opened`` and ``planned`` last."""
@@ -160,7 +160,18 @@ def test_absent_planned_and_rows_visited_keys_decode_as_none() -> None:
     assert decoded.rows_visited is None
 
 
-@pytest.mark.parametrize("code", [3, 42])
+def test_a_traced_recall_carries_the_disk_ivf_plan_without_a_probe_beam() -> None:
+    body = read_body_fixture(CORPUS.parent / "recall-ivf", "resp_recall_trace_ivf")
+    frame = decode_payload(t.RecallResponseFrame, body)
+    assert frame.trace is not None
+    (read,) = frame.trace.space_reads
+    assert read.planned is not None
+    assert read.planned.path == t.RecallTraceVectorPath.IVF
+    assert read.planned.ef is None
+    assert encode_payload(frame) == body
+
+
+@pytest.mark.parametrize("code", [4, 42])
 def test_an_unknown_vector_path_is_refused(code: int) -> None:
     raw = from_cbor(encode_payload(_read(_plan(t.RecallTraceVectorPath.EXACT))))
     raw["planned"]["path"] = code

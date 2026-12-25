@@ -2288,7 +2288,7 @@ pub struct RecallTraceVectorPlan {
     pub path: RecallTraceVectorPath,
     /// Which rows feed the path and how the read's filter is applied.
     pub regime: RecallTraceVectorRegime,
-    /// The probe beam of an `Ann` path; absent on an exact path.
+    /// The probe beam of an `Ann` path; absent on other paths.
     pub ef: Option<u32>,
     /// Committed memory rows the plan counted: the counted matches for an
     /// `OverMatches` or `MatchAware` regime, else the space's rows. A
@@ -2340,6 +2340,8 @@ pub enum RecallTraceVectorPath {
     /// The estimate does not fit its share and no index is ready: rows are
     /// scored exactly until the share ends.
     ExactBounded = 2,
+    /// The disk IVF index probed at its calibrated depth, with exact reranking.
+    Ivf = 3,
 }
 
 /// Published counts in the space's active vector segment.

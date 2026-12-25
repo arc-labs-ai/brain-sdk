@@ -205,8 +205,23 @@ fn an_unplanned_space_read_encodes_null_for_the_new_fields() {
 }
 
 #[test]
-fn a_planned_path_past_exact_bounded_is_refused() {
-    for code in [3, 42, 255] {
+fn a_traced_recall_carries_the_disk_ivf_plan_without_a_probe_beam() {
+    let wire = include_bytes!("../../conformance/recall-ivf/resp_recall_trace_ivf.bin");
+    let (_, body) = ResponseEnvelope::decode_prefix(wire).unwrap();
+    let frame: RecallResponseFrame = from_cbor_bytes(body).unwrap();
+    let trace = frame.trace.as_ref().unwrap();
+    let [read] = trace.space_reads.as_slice() else {
+        panic!("expected one space read");
+    };
+    let plan = read.planned.as_ref().unwrap();
+    assert_eq!(plan.path, RecallTraceVectorPath::Ivf);
+    assert_eq!(plan.ef, None);
+    assert_eq!(to_cbor_bytes(&frame), body);
+}
+
+#[test]
+fn a_planned_path_past_ivf_is_refused() {
+    for code in [4, 42, 255] {
         let bytes = to_cbor_bytes(&space_read_value(code, None));
         assert!(
             from_cbor_bytes::<RecallTraceSpaceRead>(&bytes).is_err(),
@@ -270,7 +285,7 @@ fn vector_path_discriminants_match_the_manifest() {
     let variants = manifest["enums"]["RecallTraceVectorPath"]["variants"]
         .as_array()
         .expect("manifest declares RecallTraceVectorPath");
-    assert_eq!(variants.len(), 3);
+    assert_eq!(variants.len(), 4);
     for variant in variants {
         let raw = variant["discriminant"].as_u64().unwrap();
         let bytes = to_cbor_bytes(&raw);

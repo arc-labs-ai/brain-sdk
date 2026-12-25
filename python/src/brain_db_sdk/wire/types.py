@@ -6207,6 +6207,8 @@ class RecallTraceVectorPath:
     # The estimate does not fit its share and no index is ready: rows are
     # scored exactly until the share ends.
     EXACT_BOUNDED = 2
+    # The disk IVF index is probed at its calibrated depth, with exact reranking.
+    IVF = 3
 
 
 class RecallTraceVectorRegime:

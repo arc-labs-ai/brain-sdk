@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { CborFloat, fromCbor, toCbor } from "../../src/wire/cbor.js";
+import { decodeResponse } from "../../src/wire/envelope.js";
 import {
   decodeRecallResponse,
   encodeRecallResponse,
@@ -132,7 +133,7 @@ describe("recall degraded markers", () => {
 describe("planned space read", () => {
   it("names every engine path with its discriminant", () => {
     const variants = manifest.enums.RecallTraceVectorPath!.variants;
-    expect(variants).toHaveLength(3);
+    expect(variants).toHaveLength(4);
     for (const { name, discriminant } of variants) {
       expect(RecallTraceVectorPath[discriminant]).toBe(name);
     }
@@ -179,7 +180,23 @@ describe("planned space read", () => {
     expect(decoded.planned).toBeNull();
   });
 
-  it.each([3, 42, 255])("refuses planned path %s", (path) => {
+  it("decodes and re-encodes a disk IVF trace without a probe beam", () => {
+    const wire = new Uint8Array(
+      readFileSync(
+        new URL("../../../conformance/recall-ivf/resp_recall_trace_ivf.bin", import.meta.url),
+      ),
+    );
+    const { body } = decodeResponse(wire);
+    const frame = decodeRecallResponse(body);
+    expect(frame.trace?.spaceReads).toHaveLength(1);
+    expect(frame.trace?.spaceReads[0]?.planned).toMatchObject({
+      path: RecallTraceVectorPath.Ivf,
+      ef: null,
+    });
+    expect(encodeRecallResponse(frame)).toEqual(body);
+  });
+
+  it.each([4, 42, 255])("refuses planned path %s", (path) => {
     const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact));
     (firstRead(frame).planned as Raw).path = path;
     expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
