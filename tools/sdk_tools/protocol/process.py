@@ -35,8 +35,14 @@ def _launch(root: Path, step: str, command: Command, **streams) -> subprocess.Po
         return 127 if missing else 126
 
 
-def capture(root: Path, step: str, *command: str | Path) -> subprocess.CompletedProcess[bytes]:
-    child = _launch(root, step, command, stdout=subprocess.PIPE)
+def capture(
+    root: Path, step: str, *command: str | Path, quiet: bool = False,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run ``command`` from ``root`` with stdout captured; ``quiet`` discards its stderr."""
+    streams = {"stdout": subprocess.PIPE}
+    if quiet:
+        streams["stderr"] = subprocess.DEVNULL
+    child = _launch(root, step, command, **streams)
     if isinstance(child, int):
         return subprocess.CompletedProcess(command, child, b"")
     with child:

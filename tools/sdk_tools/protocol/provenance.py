@@ -52,6 +52,33 @@ def read_provenance(path: Path) -> Provenance:
     return Provenance(status, commit, date, digest)
 
 
+def git_checkout_status(root: Path, repo: str, step: str) -> int:
+    """Whether ``repo`` (resolved from ``root``) is the top level of a git working tree.
+
+    A clone, a linked worktree and a gitfile checkout all qualify; a missing
+    path, a plain directory and a subdirectory of another repository do not.
+    Returns 0 for a checkout, git's launch status (126 or 127) when git cannot
+    run, and 1 otherwise.
+    """
+    path = root / repo
+    try:
+        if not path.is_dir():
+            return 1
+        expected = path.resolve()
+    except (OSError, RuntimeError):
+        return 1
+    found = capture(root, step, "git", "-C", repo, "rev-parse", "--show-toplevel", quiet=True)
+    if found.returncode in (126, 127):
+        return found.returncode
+    if found.returncode:
+        return 1
+    toplevel = found.stdout.rstrip(b"\n").decode(errors="replace")
+    try:
+        return 0 if toplevel and Path(toplevel).resolve() == expected else 1
+    except (OSError, RuntimeError):
+        return 1
+
+
 def verify_recorded(provenance: Provenance, root: Path, manifest: Path, repo: str) -> str | None:
     """Refuse a baseline whose recorded digest or commit does not hold.
 
@@ -68,11 +95,10 @@ def verify_recorded(provenance: Provenance, root: Path, manifest: Path, repo: st
     if actual != provenance.digest:
         return (f"{manifest} sha256 is {actual}, but SOURCE.txt records {provenance.digest}.\n"
                 "Re-vendor: ./tools/check protocol --refresh /path/to/brain-db")
-    try:
-        is_checkout = (root / repo / ".git").is_dir()
-    except OSError as error:
-        return f"cannot inspect engine checkout '{repo}': {error.strerror or error}"
-    if not is_checkout:
+    checkout = git_checkout_status(root, repo, "protocol: inspect engine checkout")
+    if checkout in (126, 127):
+        return "git is required to look up the recorded commit."
+    if checkout:
         return (f"no engine git checkout at '{repo}' to look up commit {provenance.commit}.\n"
                 "Set BRAIN_REPO to the brain-db checkout.")
     found = capture(

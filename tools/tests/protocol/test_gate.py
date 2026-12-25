@@ -188,7 +188,6 @@ class ProtocolFailureTests(unittest.TestCase):
 
     def test_refresh_missing_provenance_keeps_starting_manifest(self):
         repo = self.staged / "stub-brain"
-        (repo / ".git").mkdir(parents=True)
         (repo / "crates/brain-protocol/src").mkdir(parents=True)
         source = self.staged / "conformance/SOURCE.txt"
         source.unlink()
@@ -200,7 +199,9 @@ class ProtocolFailureTests(unittest.TestCase):
         # Deterministic dependencies model a clean checkout and known generator output.
         self._stub("git", """import sys
 action = sys.argv[3]
-if action == "rev-parse":
+if sys.argv[3:5] == ["rev-parse", "--show-toplevel"]:
+    print(sys.argv[2])
+elif action == "rev-parse":
     print("1fcd9d611632623b817b864d40f5f926f47c5de8")
 elif action == "show":
     print("2026-12-09")
@@ -299,6 +300,23 @@ class StrictProvenanceTests(unittest.TestCase):
 
     def test_missing_engine_checkout_is_refused(self):
         self._assert_refused(self._strict(self.staged / "no-engine"), "no engine git checkout at ")
+
+    def test_worktree_engine_checkout_passes_provenance(self):
+        worktree = self.engine.parent / "engine-worktree"
+        subprocess.run(
+            ["git", "-C", self.engine, "worktree", "add", "--quiet", "--detach", worktree, self.commit],
+            check=True,
+        )
+        self.assertTrue((worktree / ".git").is_file(), "a linked worktree's .git is a gitdir file")
+        result = self._strict(worktree)
+        self.assertIn(f"verified: conformance/protocol.json sha256 and commit {self.commit}", result.stdout)
+        self.assertEqual(result.returncode, 127, result.stderr)
+        self.assertEqual(result.stderr, "protocol: cargo not found\n")
+
+    def test_plain_directory_engine_is_refused(self):
+        plain = self.engine.parent / "plain-engine"
+        plain.mkdir()
+        self._assert_refused(self._strict(plain), f"no engine git checkout at '{plain}'")
 
     def test_default_run_does_not_check_provenance(self):
         self._record(digest="0" * 64, commit="0123456789abcdef0123456789abcdef01234567")
