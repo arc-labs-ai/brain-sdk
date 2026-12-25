@@ -32,16 +32,19 @@ def _stage_gate(staged):
         shutil.copytree(SDK / relative, staged / relative)
 
 
-def _run_gate(staged, *args, path=None):
+def _run_gate(staged, *args, path=None, engine=None):
+    env = {
+        **os.environ,
+        "CARGO_TARGET_DIR": str(cargo_target_dir()),
+        "PATH": os.environ["PATH"] if path is None else str(path),
+        "PYTHONUTF8": "1",
+    }
+    env.pop("BRAIN_REPO", None)
+    if engine is not None:
+        env["BRAIN_REPO"] = str(engine)
     return subprocess.run(
-        [sys.executable, "-B", "tools/check", "protocol", *(args or ("--strict-provenance",))],
-        cwd=staged, capture_output=True, text=True, check=False,
-        env={
-            **os.environ,
-            "CARGO_TARGET_DIR": str(cargo_target_dir()),
-            "PATH": os.environ["PATH"] if path is None else str(path),
-            "PYTHONUTF8": "1",
-        },
+        [sys.executable, "-B", "tools/check", "protocol", *args],
+        cwd=staged, capture_output=True, text=True, check=False, env=env,
     )
 
 
@@ -213,3 +216,92 @@ elif action not in ("status", "archive"):
         self.assertEqual(result.stderr, "error: missing conformance/SOURCE.txt provenance\n")
         self.assertEqual(self.manifest.read_bytes(), starting)
         self.assertFalse(source.exists())
+
+
+class StrictProvenanceTests(unittest.TestCase):
+    """--strict-provenance recomputes the manifest digest and looks the commit up."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.staged = Path(directory.name) / "sdk"
+        _stage_gate(self.staged)
+        self.source = self.staged / "conformance/SOURCE.txt"
+        self.engine = Path(directory.name) / "engine"
+        self.engine.mkdir()
+        git = shutil.which("git")
+        self.assertIsNotNone(git, "git is required")
+        for command in (
+            ("init", "--quiet"),
+            ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+             "commit", "--quiet", "--allow-empty", "-m", "engine"),
+        ):
+            subprocess.run([git, "-C", self.engine, *command], check=True)
+        self.commit = subprocess.check_output(
+            [git, "-C", self.engine, "rev-parse", "HEAD"], text=True,
+        ).strip()
+        # git alone on PATH: a run that passes provenance stops at the missing cargo.
+        self.bin = self.staged / "bin"
+        self.bin.mkdir()
+        (self.bin / "git").symlink_to(git)
+        self._record(commit=self.commit)
+
+    def _record(self, **fields):
+        text = self.source.read_text(encoding="utf-8")
+        for key, value in fields.items():
+            label = {"commit": "commit:", "digest": "protocol.json sha256:"}[key]
+            lines = [line for line in text.splitlines() if not line.startswith(label)]
+            if value is not None:
+                lines.insert(1, f"{label} {value}")
+            text = "\n".join(lines) + "\n"
+        self.source.write_text(text, encoding="utf-8")
+
+    def _strict(self, engine=None):
+        return _run_gate(
+            self.staged, "--strict-provenance", path=self.bin,
+            engine=self.engine if engine is None else engine,
+        )
+
+    def _assert_refused(self, result, reason):
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertTrue(result.stderr.startswith("error: --strict-provenance: "), result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn("verified:", result.stdout)
+        self.assertNotIn("Rust SDK vs server", result.stdout)
+
+    def test_matching_digest_and_known_commit_pass_provenance(self):
+        result = self._strict()
+        self.assertIn(f"verified: conformance/protocol.json sha256 and commit {self.commit}", result.stdout)
+        self.assertEqual(result.returncode, 127, result.stderr)
+        self.assertEqual(result.stderr, "protocol: cargo not found\n")
+
+    def test_zeroed_digest_is_refused(self):
+        self._record(digest="0" * 64)
+        self._assert_refused(self._strict(), f"but SOURCE.txt records {'0' * 64}")
+
+    def test_missing_digest_is_refused(self):
+        self._record(digest=None)
+        self._assert_refused(self._strict(), "SOURCE.txt records no protocol.json sha256.")
+
+    def test_edited_manifest_is_refused(self):
+        manifest = self.staged / "conformance/protocol.json"
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        self._assert_refused(self._strict(), "conformance/protocol.json sha256 is ")
+
+    def test_unknown_commit_is_refused(self):
+        unknown = "0123456789abcdef0123456789abcdef01234567"
+        self._record(commit=unknown)
+        self._assert_refused(self._strict(), f"recorded commit {unknown} is not a full commit id")
+
+    def test_abbreviated_commit_is_refused(self):
+        self._record(commit=self.commit[:8])
+        self._assert_refused(self._strict(), f"recorded commit {self.commit[:8]} is not a full commit id")
+
+    def test_missing_engine_checkout_is_refused(self):
+        self._assert_refused(self._strict(self.staged / "no-engine"), "no engine git checkout at ")
+
+    def test_default_run_does_not_check_provenance(self):
+        self._record(digest="0" * 64, commit="0123456789abcdef0123456789abcdef01234567")
+        result = _run_gate(self.staged, path=self.bin, engine=self.staged / "no-engine")
+        self.assertEqual(result.returncode, 127, result.stderr)
+        self.assertEqual(result.stderr, "protocol: cargo not found\n")

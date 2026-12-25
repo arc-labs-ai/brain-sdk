@@ -15,8 +15,8 @@ from ..shared import SDK_ROOT, load_manifest, print_discrepancies
 from . import bindings_compare, rust_compare
 from .binding_sources import extract_python, extract_typescript
 from .process import capture, diagnose
-from .provenance import read_provenance
-from .refresh import refresh
+from .provenance import read_provenance, verify_recorded
+from .refresh import engine_checkout, refresh
 from .wire_projection import server_wire_projection, view_names, wire_projection
 
 MANIFEST = Path("conformance/protocol.json")
@@ -36,7 +36,7 @@ _TYPESCRIPT_WIRE = (
     "typescript/src/assertion-receipt.ts",
     "typescript/src/wire/types.ts",
     "typescript/src/wire/lifecycle.ts",
-    "typescript/src/wire/recall-trace-lane.ts",
+    "typescript/src/wire/recall-trace.ts",
     "typescript/src/wire/source-kind.ts",
     "typescript/src/wire/opcode.ts",
     "typescript/src/wire/frame.ts",
@@ -185,8 +185,7 @@ def run(argv: list[str]) -> int:
     if strict:
         argv = argv[1:]
     if argv[:1] == ["--refresh"]:
-        repo = (argv[1] if len(argv) > 1 else "") or os.environ.get("BRAIN_REPO")
-        return refresh(SDK_ROOT, repo or str(SDK_ROOT.parent / "brain"), generate)
+        return refresh(SDK_ROOT, engine_checkout(SDK_ROOT, argv[1] if len(argv) > 1 else ""), generate)
 
     try:
         provenance = read_provenance(SDK_ROOT / SOURCE)
@@ -209,6 +208,11 @@ def run(argv: list[str]) -> int:
         print(f"error: {MANIFEST} is missing. Vendor it:\n"
               "  ./tools/check protocol --refresh /path/to/brain", file=sys.stderr)
         return 1
+    if strict:
+        if refusal := verify_recorded(provenance, SDK_ROOT, MANIFEST, engine_checkout(SDK_ROOT, "")):
+            print(f"error: --strict-provenance: {refusal}", file=sys.stderr)
+            return 2
+        print(f"   verified: {MANIFEST} sha256 and commit {provenance.commit}")
     try:
         server = load_manifest(manifest)
         diagnostics = server["unparsed"]

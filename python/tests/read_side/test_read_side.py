@@ -253,7 +253,7 @@ def test_read_side_types_round_trip() -> None:
     )
     _round_trip(
         EntityResolveResponse(
-            ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16, False
+            ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
         ),
         EntityResolveResponse,
     )
@@ -265,7 +265,6 @@ def test_read_side_types_round_trip() -> None:
             b"\x00" * 16,
             [ENTITY_ID, b"\x66" * 16],
             b"\x77" * 16,
-            True,
         ),
         EntityResolveResponse,
     )
@@ -480,7 +479,7 @@ def _serve_read_side(sock: socket.socket) -> None:
         f.stream_id,
         encode_payload(
             EntityResolveResponse(
-                ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16, False
+                ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
             )
         ),
     )

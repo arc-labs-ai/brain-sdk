@@ -7,7 +7,7 @@ Run these commands from the SDK root (`brain-sdk/`).
 | Command | Purpose |
 | --- | --- |
 | `./tools/check protocol` | Generate the Rust SDK manifest and check it against the vendored protocol manifest and the Python and TypeScript bindings. |
-| `./tools/check protocol --strict-provenance` | Run the protocol gate with strict provenance validation. |
+| `./tools/check protocol --strict-provenance` | Run the protocol gate after refusing a baseline whose `conformance/protocol.json` sha256 differs from the digest in `SOURCE.txt`, or whose recorded commit is not a full commit id in the engine checkout. |
 | `./tools/check protocol --refresh [brain-checkout]` | Refresh the vendored protocol manifest and its provenance from a clean Brain checkout. |
 | `./tools/check http-contract [contract/http-routes.json] [--root DIR] [--strict-provenance]` | Check SDK HTTP routes and shapes against the vendored contract. Supply a contract path or SDK root to override the defaults. |
 | `./tools/check api-parity` | Check public API parity across the Rust, Python, and TypeScript SDKs. |
@@ -15,8 +15,10 @@ Run these commands from the SDK root (`brain-sdk/`).
 | `cargo run --quiet --locked --manifest-path tools/protocol-manifest/Cargo.toml -- <file-or-directory> ...` | Generate a protocol manifest from Rust source files or directories. |
 
 For a refresh, the checkout must be clean. The command uses the explicit
-checkout path first, then a nonempty `BRAIN_REPO`, then the sibling `../brain`
-checkout. Relative paths are resolved from the SDK root.
+checkout path first, then a nonempty `BRAIN_REPO`, then the sibling `../brain-db`
+checkout. `--strict-provenance` looks the recorded commit up in the same
+checkout, found from `BRAIN_REPO` or the sibling. Relative paths are resolved
+from the SDK root.
 
 CI runs both tooling suites from the SDK root.
 

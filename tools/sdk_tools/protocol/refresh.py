@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -26,6 +27,11 @@ _CORE_STRUCTS = (
 )
 _CORE_ENUMS = ("GenericRelationSlot", "Modality", "Polarity", "TimePoint", "TimePrecision")
 
+
+
+def engine_checkout(root: Path, argument: str) -> str:
+    """The engine checkout: the explicit path, then a nonempty BRAIN_REPO, then the sibling brain-db."""
+    return argument or os.environ.get("BRAIN_REPO") or str(root.parent / "brain-db")
 
 
 def _refuse(message: str) -> int:
