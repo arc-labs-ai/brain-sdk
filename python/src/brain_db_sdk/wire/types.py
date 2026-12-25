@@ -1052,6 +1052,7 @@ class ActAs:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ActAs:
+        _closed_map(m, "namespace", "space", "subject", "grant")
         return cls(
             _wire_str(m["namespace"], "namespace"),
             _wire_str(m["space"], "space"),
@@ -11009,6 +11010,7 @@ class TxnBeginRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnBeginRequest:
+        _closed_map(m, "txn_id", "timeout_seconds", "act_as")
         act_as = m.get("act_as")
         return cls(
             _wire_uuid(m["txn_id"], "txn_id"),
@@ -11057,6 +11059,7 @@ class TxnCommitRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnCommitRequest:
+        _closed_map(m, "txn_id", "act_as")
         act_as = m.get("act_as")
         return cls(
             _wire_uuid(m["txn_id"], "txn_id"),
@@ -11104,6 +11107,7 @@ class TxnAbortRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnAbortRequest:
+        _closed_map(m, "txn_id", "act_as")
         act_as = m.get("act_as")
         return cls(
             _wire_uuid(m["txn_id"], "txn_id"),

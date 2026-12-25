@@ -564,6 +564,7 @@ pub struct AuthOkPayload {
 /// rejected with [`ErrorCodeWire::ActAsDenied`]. This is the wire form only;
 /// the trust model is enforced by the server, not this codec.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActAs {
     /// Effective namespace. Must be within the principal's allowlist.
     pub namespace: String,
@@ -5809,6 +5810,7 @@ pub struct SessionDeleteResponse {
 /// TXN_BEGIN (`0x0040`). The client mints the `txn_id`; the server binds the
 /// transaction to it for the duration of the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TxnBeginRequest {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
@@ -5830,6 +5832,7 @@ pub struct TxnBeginResponse {
 
 /// TXN_COMMIT (`0x0041`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TxnCommitRequest {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
@@ -5849,6 +5852,7 @@ pub struct TxnCommitResponse {
 
 /// TXN_ABORT (`0x0042`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TxnAbortRequest {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,

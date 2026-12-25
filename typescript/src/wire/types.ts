@@ -1143,7 +1143,7 @@ function encodeActAs(a: ActAs): Map<string, unknown> {
 }
 
 function decodeActAs(value: unknown): ActAs {
-  const m = asMap(value);
+  const m = closedMap(value, ["namespace", "space", "subject", "grant"]);
   const grant = m.has("grant") ? asU32(field(m, "grant")) : 0;
   const subject = m.has("subject") ? asStr(field(m, "subject")) : "";
   return {
@@ -1178,13 +1178,14 @@ function requestMapWithActAs(
 
 /** Read the optional `act_as` selector from a decoded request map. */
 function decodeOptActAs(m: Map<string, unknown>): ActAs | null {
-  return m.has("act_as") ? decodeActAs(m.get("act_as")) : null;
+  return asOpt(m.get("act_as"), decodeActAs);
 }
 
 /** `{ actAs }` when the decoded map carries one, else `{}` — for request
  * types where `actAs` is an optional property rather than `ActAs | null`. */
 function spreadOptActAs(m: Map<string, unknown>): { actAs?: ActAs } {
-  return m.has("act_as") ? { actAs: decodeActAs(m.get("act_as")) } : {};
+  const actAs = decodeOptActAs(m);
+  return actAs === null ? {} : { actAs };
 }
 
 // ---------------------------------------------------------------------------
@@ -12634,7 +12635,7 @@ export function encodeTxnBegin(p: TxnBeginRequest): Uint8Array {
 
 /** Decode a TXN_BEGIN (`0x0040`) request payload. */
 export function decodeTxnBegin(bytes: Uint8Array): TxnBeginRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["txn_id", "timeout_seconds", "act_as"]);
   return {
     txnId: asUuidBytes(field(m, "txn_id")),
     timeoutSeconds: asU32(field(m, "timeout_seconds")),
@@ -12684,7 +12685,7 @@ export function encodeTxnCommit(p: TxnCommitRequest): Uint8Array {
 
 /** Decode a TXN_COMMIT (`0x0041`) request payload. */
 export function decodeTxnCommit(bytes: Uint8Array): TxnCommitRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["txn_id", "act_as"]);
   return { txnId: asUuidBytes(field(m, "txn_id")), ...spreadOptActAs(m) };
 }
 
@@ -12730,7 +12731,7 @@ export function encodeTxnAbort(p: TxnAbortRequest): Uint8Array {
 
 /** Decode a TXN_ABORT (`0x0042`) request payload. */
 export function decodeTxnAbort(bytes: Uint8Array): TxnAbortRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["txn_id", "act_as"]);
   return { txnId: asUuidBytes(field(m, "txn_id")), ...spreadOptActAs(m) };
 }
 
