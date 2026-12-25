@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import CompletedProcess
 
-from .process import capture
+from .process import capture, capture_diagnostics
 
 
 @dataclass(frozen=True)
@@ -52,31 +55,79 @@ def read_provenance(path: Path) -> Provenance:
     return Provenance(status, commit, date, digest)
 
 
-def git_checkout_status(root: Path, repo: str, step: str) -> int:
-    """Whether ``repo`` (resolved from ``root``) is the top level of a git working tree.
+@dataclass(frozen=True)
+class CheckoutRoot:
+    path: Path
 
-    A clone, a linked worktree and a gitfile checkout all qualify; a missing
-    path, a plain directory and a subdirectory of another repository do not.
-    Returns 0 for a checkout, git's launch status (126 or 127) when git cannot
-    run, and 1 otherwise.
-    """
+
+@dataclass(frozen=True)
+class CheckoutAbsent:
+    pass
+
+
+@dataclass(frozen=True)
+class CheckoutLaunchFailure:
+    cause: OSError
+
+    @property
+    def status(self) -> int:
+        return 127 if self.cause.errno == errno.ENOENT else 126
+
+
+@dataclass(frozen=True)
+class CheckoutInspectionFailure:
+    cause: Exception | str
+    git: CompletedProcess[bytes] | None = None
+
+    @property
+    def status(self) -> int:
+        return (self.git.returncode if self.git else 0) or 1
+
+    @property
+    def diagnostic(self) -> str:
+        return str(self.cause) or "Git returned no diagnostic"
+
+
+def inspect_checkout(
+    root: Path, repo: str,
+) -> CheckoutRoot | CheckoutAbsent | CheckoutLaunchFailure | CheckoutInspectionFailure:
+    """Require Git to resolve the directory as the root of a working tree."""
     path = root / repo
     try:
-        if not path.is_dir():
-            return 1
-        expected = path.resolve()
-    except (OSError, RuntimeError):
-        return 1
-    found = capture(root, step, "git", "-C", repo, "rev-parse", "--show-toplevel", quiet=True)
-    if found.returncode in (126, 127):
-        return found.returncode
-    if found.returncode:
-        return 1
-    toplevel = found.stdout.rstrip(b"\n").decode(errors="replace")
+        if not stat.S_ISDIR(path.stat().st_mode):
+            return CheckoutAbsent()
+        expected = path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        return CheckoutAbsent()
+    except (OSError, RuntimeError, ValueError) as error:
+        return CheckoutInspectionFailure(error)
     try:
-        return 0 if toplevel and Path(toplevel).resolve() == expected else 1
-    except (OSError, RuntimeError):
-        return 1
+        found = capture_diagnostics(root, "git", "-C", repo, "rev-parse", "--show-toplevel")
+    except OSError as error:
+        return CheckoutLaunchFailure(error)
+    if found.returncode:
+        if found.returncode == 128 and re.fullmatch(
+            rb"fatal: not a git repository \(or any of the parent directories\): \.git\n"
+            rb"|fatal: not a git repository \(or any parent up to mount point [^\n]*\)\n"
+            rb"Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.\n",
+            found.stderr,
+        ):
+            try:
+                (expected / ".git").lstat()
+            except FileNotFoundError:
+                return CheckoutAbsent()
+            except OSError as error:
+                return CheckoutInspectionFailure(error, found)
+        return CheckoutInspectionFailure(found.stderr.decode(errors="replace").rstrip("\n"), found)
+    toplevel = found.stdout.rstrip(b"\n").decode(errors="replace")
+    if not toplevel:
+        return CheckoutInspectionFailure("Git returned an empty checkout root", found)
+    try:
+        if Path(toplevel).resolve(strict=True) != expected:
+            return CheckoutAbsent()
+    except (OSError, RuntimeError, ValueError) as error:
+        return CheckoutInspectionFailure(error, found)
+    return CheckoutRoot(expected)
 
 
 def verify_recorded(provenance: Provenance, root: Path, manifest: Path, repo: str) -> str | None:
@@ -95,10 +146,15 @@ def verify_recorded(provenance: Provenance, root: Path, manifest: Path, repo: st
     if actual != provenance.digest:
         return (f"{manifest} sha256 is {actual}, but SOURCE.txt records {provenance.digest}.\n"
                 "Re-vendor: ./tools/check protocol --refresh /path/to/brain-db")
-    checkout = git_checkout_status(root, repo, "protocol: inspect engine checkout")
-    if checkout in (126, 127):
-        return "git is required to look up the recorded commit."
-    if checkout:
+    checkout = inspect_checkout(root, repo)
+    if isinstance(checkout, CheckoutLaunchFailure):
+        return f"git is required to look up the recorded commit: {checkout.cause}"
+    if isinstance(checkout, CheckoutInspectionFailure):
+        status = ""
+        if checkout.git is not None and checkout.git.returncode != 0:
+            status = f" (git exit {checkout.git.returncode})"
+        return f"cannot inspect engine checkout '{repo}'{status}: {checkout.diagnostic}"
+    if isinstance(checkout, CheckoutAbsent):
         return (f"no engine git checkout at '{repo}' to look up commit {provenance.commit}.\n"
                 "Set BRAIN_REPO to the brain-db checkout.")
     found = capture(

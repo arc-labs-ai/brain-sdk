@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -36,18 +37,29 @@ def _launch(root: Path, step: str, command: Command, **streams) -> subprocess.Po
 
 
 def capture(
-    root: Path, step: str, *command: str | Path, quiet: bool = False,
+    root: Path, step: str, *command: str | Path,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run ``command`` from ``root`` with stdout captured; ``quiet`` discards its stderr."""
-    streams = {"stdout": subprocess.PIPE}
-    if quiet:
-        streams["stderr"] = subprocess.DEVNULL
-    child = _launch(root, step, command, **streams)
+    """Capture stdout and inherit stderr."""
+    child = _launch(root, step, command, stdout=subprocess.PIPE)
     if isinstance(child, int):
         return subprocess.CompletedProcess(command, child, b"")
     with child:
         output, _ = child.communicate()
         return subprocess.CompletedProcess(command, _status(child.returncode), output)
+
+
+def capture_diagnostics(
+    root: Path, *command: str | Path,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture both streams in the C locale and propagate launch errors."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    result = subprocess.run(
+        command, cwd=root, env={**os.environ, "LC_ALL": "C"},
+        capture_output=True, check=False,
+    )
+    result.returncode = _status(result.returncode)
+    return result
 
 
 def _consume(root: Path, step: str, command: Command, pipe: BinaryIO | None) -> int:

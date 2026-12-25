@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from ..shared import load_manifest
 from .process import capture, diagnose, pipeline
-from .provenance import git_checkout_status
+from .provenance import CheckoutAbsent, CheckoutInspectionFailure, CheckoutLaunchFailure, inspect_checkout
 
 _PROTOCOL_SOURCE = "crates/brain-protocol/src"
 _CORE_SOURCE = "crates/brain-core/src"
@@ -101,10 +101,17 @@ def generate_committed_manifest(root: Path, archive: Path, generate: Callable) -
 def refresh(
     root: Path, repo: str, generate: Callable
 ) -> int:
-    checkout = git_checkout_status(root, repo, "protocol refresh: inspect checkout")
-    if checkout in (126, 127):
-        return checkout
-    if checkout:
+    checkout = inspect_checkout(root, repo)
+    if isinstance(checkout, CheckoutLaunchFailure):
+        cause = "not found" if checkout.status == 127 else checkout.cause.strerror
+        diagnose("protocol refresh: inspect checkout", f"git {cause}")
+        return checkout.status
+    if isinstance(checkout, CheckoutInspectionFailure):
+        if checkout.git is None:
+            return diagnose("protocol refresh: inspect checkout", checkout.cause)
+        print(checkout.diagnostic, file=sys.stderr, flush=True)
+        return checkout.status
+    if isinstance(checkout, CheckoutAbsent):
         return _refuse(f"no git checkout at '{repo}'.\n"
                        "Pass the path: ./tools/check protocol --refresh /path/to/brain\n"
                        "or set BRAIN_REPO.")

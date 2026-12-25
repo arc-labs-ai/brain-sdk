@@ -186,6 +186,66 @@ class ProtocolFailureTests(unittest.TestCase):
         result = _run_gate(self.staged, path=self.bin)
         self._assert_preflight_failure(result, 127, r"^protocol: cargo not found\n$")
 
+    def test_checkout_git_failure_preserves_cause(self):
+        repo = self.staged / "stub-brain"
+        repo.mkdir()
+        source = self.staged / "conformance/SOURCE.txt"
+        starting_manifest = self.manifest.read_bytes()
+        starting_source = source.read_bytes()
+        damaged = self.staged / "damaged-brain"
+        (damaged / ".git").mkdir(parents=True)
+        restricted = self.staged / "restricted"
+        inaccessible = restricted / "brain"
+        inaccessible.mkdir(parents=True)
+        self.addCleanup(restricted.chmod, 0o755)
+        restricted.chmod(0o000)
+        invalid_config = "fatal: invalid checkout configuration"
+        discovery_failure = "fatal: not a git repository (or any of the parent directories): .git"
+        self._stub("git", f"""import sys
+assert sys.argv[3:] == ["rev-parse", "--show-toplevel"], sys.argv
+print({invalid_config!r} if sys.argv[2] == {str(repo)!r} else {discovery_failure!r}, file=sys.stderr)
+sys.exit(128)
+""")
+
+        plain = self.staged / "plain"
+        plain.mkdir()
+        for mode, absence in (
+            ("--strict-provenance", "no engine git checkout"),
+            ("--refresh", "no git checkout"),
+        ):
+            for checkout, cause, refresh_status in (
+                (repo, invalid_config, 128),
+                (repo / "missing", None, 1),
+                (plain, None, 1),
+                (damaged, discovery_failure, 128),
+                (inaccessible, "Permission denied", 1),
+            ):
+                with self.subTest(mode=mode, checkout=checkout.name):
+                    if checkout == inaccessible and os.geteuid() == 0:
+                        self.skipTest("root bypasses directory permissions")
+                    result = _run_gate(self.staged, mode, path=self.bin, engine=checkout)
+                    output = result.stdout + result.stderr
+                    strict = mode == "--strict-provenance"
+                    self.assertEqual(result.returncode, 2 if strict else refresh_status, output)
+                    if strict:
+                        self.assertTrue(result.stderr.startswith("error: --strict-provenance:"), output)
+                    if cause is None:
+                        self.assertIn(absence, result.stderr)
+                        self.assertNotIn(invalid_config, result.stderr)
+                        self.assertNotIn(discovery_failure, result.stderr)
+                    else:
+                        self.assertEqual(result.stderr.count(cause), 1, output)
+                        self.assertNotIn("no git checkout", output)
+                        self.assertNotIn("no engine git checkout", output)
+                        if strict and refresh_status == 128:
+                            self.assertIn("git exit 128", result.stderr)
+                        if checkout == inaccessible:
+                            context = "cannot inspect engine checkout" if strict else "protocol refresh: inspect checkout"
+                            self.assertIn(context, result.stderr)
+                    self.assertNotIn("verified:", output)
+                    self.assertEqual(self.manifest.read_bytes(), starting_manifest)
+                    self.assertEqual(source.read_bytes(), starting_source)
+
     def test_refresh_missing_provenance_keeps_starting_manifest(self):
         repo = self.staged / "stub-brain"
         (repo / "crates/brain-protocol/src").mkdir(parents=True)
