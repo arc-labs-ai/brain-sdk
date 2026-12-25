@@ -14884,7 +14884,7 @@ function encodeSubscriptionCursor(cursor: SubscriptionCursor): Map<string, unkno
 }
 
 function decodeSubscriptionCursor(value: unknown): SubscriptionCursor {
-  const m = asMap(value);
+  const m = closedMap(value, ["generation", "position"]);
   return {
     generation: asUuidBytes(field(m, "generation")),
     position: asU64(field(m, "position")),

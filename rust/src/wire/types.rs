@@ -6033,6 +6033,7 @@ pub enum LifecycleFailureCause {
 
 /// An exclusive resume position in one exact space generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubscriptionCursor {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub generation: WireUuid,

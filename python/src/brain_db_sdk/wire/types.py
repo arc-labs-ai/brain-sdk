@@ -11281,6 +11281,7 @@ class SubscriptionCursor:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SubscriptionCursor:
+        _closed_map(m, "generation", "position")
         return cls(
             _wire_uuid(m["generation"], "generation"),
             _wire_uint(m["position"], "position", 64),
