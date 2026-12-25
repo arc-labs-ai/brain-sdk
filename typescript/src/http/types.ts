@@ -6,20 +6,20 @@ import type {
 } from "../assertion-receipt.js";
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
-import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
-export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
-import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
-export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import type {
   RecallTraceAdmission,
   RecallTraceClause,
   RecallTraceCoverageDecision,
   RecallTraceHydrationOutcome,
+  RecallTraceLane,
   RecallTraceLaneBudget as WireRecallTraceLaneBudget,
   TraceDocumentKind,
   TraceReadBackend,
   TraceSpan,
-} from "../wire/types.js";
+} from "../wire/recall-trace.js";
+export type { RecallTraceLane } from "../wire/recall-trace.js";
+import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
+export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
 import {
   checkRelationQualifiers,

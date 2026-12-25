@@ -18,6 +18,7 @@ export * from "./wire/frame.js";
 export * from "./wire/opcode.js";
 export * from "./wire/cbor.js";
 export * from "./wire/types.js";
+export type * from "./wire/recall-trace.js";
 
 // Client + transport layers.
 export {

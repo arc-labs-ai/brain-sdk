@@ -10,7 +10,19 @@ import {
 } from "../assertion-receipt.js";
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
-import type { RecallTraceLane } from "./recall-trace-lane.js";
+import type {
+  RecallTraceAdmission,
+  RecallTraceClause,
+  RecallTraceClauseKind,
+  RecallTraceCoverageDecision,
+  RecallTraceHydrationOutcome,
+  RecallTraceLane,
+  RecallTraceLaneBudget,
+  TraceDocumentKind,
+  TracePostingField,
+  TraceReadBackend,
+  TraceSpan,
+} from "./recall-trace.js";
 import { type AgentKindWire, type SourceKindWire, agentKinds, sourceKinds } from "./source-kind.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
@@ -58,7 +70,6 @@ import {
 export type WireUuid = Uint8Array;
 
 export { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
-export type { RecallTraceLane } from "./recall-trace-lane.js";
 export type { AgentKindWire, SourceKindWire } from "./source-kind.js";
 
 function field(map: Map<string, unknown>, name: string): unknown {
@@ -17857,13 +17868,7 @@ function decodeRecallTraceSlotResolution<T>(
   }
 }
 
-export type RecallTraceClauseOccurrence = "required" | "optional" | "excluded";
 const recallTraceClauseOccurrenceValues = ["required", "optional", "excluded"] as const;
-
-export type RecallTraceClauseKind =
-  | { kind: "term" }
-  | { kind: "phrase"; slop: number }
-  | { kind: "filter" };
 
 function encodeRecallTraceClauseKind(value: RecallTraceClauseKind): Map<string, unknown> {
   switch (value.kind) {
@@ -17910,14 +17915,6 @@ const recallTraceLaneValues = [
   "hydration",
 ] as const;
 
-export type RecallTraceWork =
-  | "candidates"
-  | "posting_visits"
-  | "evidence_lookups"
-  | "decoded_citations"
-  | "edge_visits"
-  | "windows"
-  | "tokens";
 const recallTraceWorkValues = [
   "candidates",
   "posting_visits",
@@ -17928,30 +17925,12 @@ const recallTraceWorkValues = [
   "tokens",
 ] as const;
 
-export type RecallTraceStatementBucket =
-  | "facts"
-  | "occurrence_and_relationship_documents"
-  | "generated_questions";
 const recallTraceStatementBucketValues = [
   "facts",
   "occurrence_and_relationship_documents",
   "generated_questions",
 ] as const;
 
-export type RecallTraceLexicalFallback =
-  | "no_reader"
-  | "search_failed"
-  | "query_rejected"
-  | "search_timed_out"
-  | "unproven_frontier"
-  | "records_frontier_unavailable"
-  | "wrong_generation"
-  | "ahead_of_records"
-  | "regressed"
-  | "malformed_hits"
-  | "inconsistent_covered_hit"
-  | "shortlist_limit"
-  | "missing_covered_match";
 const recallTraceLexicalFallbackValues = [
   "no_reader",
   "search_failed",
@@ -17968,14 +17947,6 @@ const recallTraceLexicalFallbackValues = [
   "missing_covered_match",
 ] as const;
 
-export type RecallTraceStop =
-  | "work_limit"
-  | "candidate_limit"
-  | "evidence_limit"
-  | "window_limit"
-  | "token_limit"
-  | "deadline"
-  | "cancelled";
 const recallTraceStopValues = [
   "work_limit",
   "candidate_limit",
@@ -18008,20 +17979,8 @@ function decodeTraceEvidenceId(value: unknown): TraceEvidenceId {
   }
 }
 
-export type TraceDocumentKind = "occurrence" | "relationship" | "generated_question";
 const traceDocumentKindValues = ["occurrence", "relationship", "generated_question"] as const;
 
-export type RecallTraceRefusal =
-  | "unresolved_slot"
-  | "subject_mismatch"
-  | "relation_mismatch"
-  | "missing_evidence"
-  | "not_visible"
-  | "not_live"
-  | "outside_time"
-  | "duplicate"
-  | "work_limit"
-  | "deadline";
 const recallTraceRefusalValues = [
   "unresolved_slot",
   "subject_mismatch",
@@ -18034,10 +17993,6 @@ const recallTraceRefusalValues = [
   "work_limit",
   "deadline",
 ] as const;
-
-export type RecallTraceAdmission =
-  | { status: "admitted" }
-  | { status: "refused"; reason: RecallTraceRefusal };
 
 function encodeRecallTraceAdmission(value: RecallTraceAdmission): Map<string, unknown> {
   switch (value.status) {
@@ -18068,13 +18023,6 @@ function decodeRecallTraceAdmission(value: unknown): RecallTraceAdmission {
   }
 }
 
-export type RecallTraceCoverageDecision =
-  | "adds_evidence"
-  | "fills_remaining_slot"
-  | "repeated_window"
-  | "no_new_evidence"
-  | "outside_limit"
-  | "unrenderable";
 const recallTraceCoverageDecisionValues = [
   "adds_evidence",
   "fills_remaining_slot",
@@ -18084,14 +18032,6 @@ const recallTraceCoverageDecisionValues = [
   "unrenderable",
 ] as const;
 
-export type RecallTraceHydrationOutcome =
-  | "returned"
-  | "trimmed_for_budget"
-  | "duplicate"
-  | "not_visible"
-  | "not_live"
-  | "missing"
-  | "deadline";
 const recallTraceHydrationOutcomeValues = [
   "returned",
   "trimmed_for_budget",
@@ -18181,20 +18121,6 @@ const inspectSieveReasonValues = [
   "witness_limit",
 ] as const;
 
-export type TracePostingField =
-  | "body"
-  | "keyword"
-  | "memory_kind"
-  | "speaker"
-  | "session"
-  | "record_time"
-  | "event_time"
-  | "entity"
-  | "subject"
-  | "predicate"
-  | "object"
-  | "role"
-  | "question";
 const tracePostingFieldValues = [
   "body",
   "keyword",
@@ -18211,7 +18137,6 @@ const tracePostingFieldValues = [
   "question",
 ] as const;
 
-export type TraceReadBackend = "records" | "native_postings" | "tantivy";
 const traceReadBackendValues = ["records", "native_postings", "tantivy"] as const;
 
 export type InspectPostingKey =
@@ -18485,11 +18410,6 @@ function decodeTraceSection<T>(value: unknown, decode: (value: unknown) => T): T
   };
 }
 
-export interface TraceSpan {
-  start: number;
-  end: number;
-}
-
 function encodeTraceSpan(value: TraceSpan): Map<string, unknown> {
   return new Map<string, unknown>([
     ["start", value.start],
@@ -18664,14 +18584,6 @@ function decodeTraceTimeBounds(value: unknown): TraceTimeBounds {
   };
 }
 
-export interface RecallTraceClause {
-  lane: RecallTraceLane;
-  field: TracePostingField;
-  occurrence: RecallTraceClauseOccurrence;
-  kind: RecallTraceClauseKind;
-  label?: string | null;
-}
-
 function encodeRecallTraceClause(value: RecallTraceClause): Map<string, unknown> {
   return new Map<string, unknown>([
     ["lane", value.lane],
@@ -18691,17 +18603,6 @@ function decodeRecallTraceClause(value: unknown): RecallTraceClause {
     kind: decodeRecallTraceClauseKind(field(map, "kind")),
     label: asOpt(map.get("label"), asStr),
   };
-}
-
-export interface RecallTraceLaneBudget {
-  lane: RecallTraceLane;
-  statementBucket?: RecallTraceStatementBucket | null;
-  backend?: TraceReadBackend | null;
-  lexicalFallback?: RecallTraceLexicalFallback | null;
-  work: RecallTraceWork;
-  ceiling: bigint;
-  consumed: bigint;
-  firstStop?: RecallTraceStop | null;
 }
 
 function encodeRecallTraceLaneBudget(value: RecallTraceLaneBudget): Map<string, unknown> {
