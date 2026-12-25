@@ -5,11 +5,11 @@
  * SCHEMA get/list/validate, and the SUBSCRIBE event union (cognitive +
  * typed-graph + edge variants).
  *
- * These ops have no conformance corpus, so correctness rides on the encoders
- * mirroring the Rust structs field-for-field; a stable round-trip plus the
- * shared CBOR codec (already corpus-pinned) is the drift guard here.
+ * Transaction terminal requests also pin the selector-free corpus and the
+ * delegated body emitted by the engine.
  */
 
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -107,12 +107,14 @@ import {
   encodeUnlinkResponse,
   encodeUnsubscribe,
   encodeUnsubscribeResponse,
+  Permissions,
   ResolutionOutcomeWire,
   type EntityView,
   type RelationView,
   type StatementView,
   type SubscriptionEvent,
 } from "../../src/wire/types.js";
+import { readBin } from "../common/_corpus.js";
 
 const ID16 = (b: number): Uint8Array => new Uint8Array(16).fill(b);
 
@@ -322,6 +324,37 @@ describe("REASON round-trip", () => {
 });
 
 describe("TXN round-trip", () => {
+  it.each([
+    ["req_txn_commit", encodeTxnCommit, decodeTxnCommit],
+    ["req_txn_abort", encodeTxnAbort, decodeTxnAbort],
+  ] as const)("%s matches the engine with and without a selector", (name, encode, decode) => {
+    const omitted = { txnId: ID16(0x88) };
+    const corpusBody = readBin(name);
+    expect(encode(omitted)).toEqual(corpusBody);
+    expect(encode({ ...omitted, actAs: null })).toEqual(corpusBody);
+    expect(decode(corpusBody)).toEqual(omitted);
+
+    const selected = {
+      txnId: ID16(0x31),
+      actAs: {
+        namespace: "deep_txn_events",
+        space: "ledger",
+        subject: "keeper",
+        grant: Permissions.StandardSpace,
+      },
+    };
+    const engineBody = new Uint8Array(
+      Buffer.from(
+        "a26674786e5f69645031313131313131313131313131313131" +
+          "666163745f6173a4696e616d6573706163656f646565705f74786e5f6576656e7473" +
+          "657370616365666c6564676572677375626a656374666b6565706572656772616e740f",
+        "hex",
+      ),
+    );
+    expect(encode(selected)).toEqual(engineBody);
+    expect(decode(engineBody)).toEqual(selected);
+  });
+
   it("begin / commit / abort", () => {
     rt(encodeTxnBegin, decodeTxnBegin, { txnId: ID16(0x10), timeoutSeconds: 30, actAs: null });
     rt(encodeTxnBeginResponse, decodeTxnBeginResponse, {

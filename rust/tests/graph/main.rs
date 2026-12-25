@@ -1488,14 +1488,12 @@ async fn edge_cognitive_verbs_over_connection() {
 // ===========================================================================
 // TXN: TXN_BEGIN, TXN_COMMIT, TXN_ABORT (all unary).
 //
-// No conformance corpus golden bytes exist for these ops, so they are
-// exercised by CBOR round-trip plus an in-process mock server driving the
-// three unary client verbs.
+// CBOR round-trips and an in-process mock server cover the three unary verbs.
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    TxnAbortRequest, TxnAbortResponse, TxnBeginRequest, TxnBeginResponse, TxnCommitRequest,
-    TxnCommitResponse,
+    permissions, ActAs, TxnAbortRequest, TxnAbortResponse, TxnBeginRequest, TxnBeginResponse,
+    TxnCommitRequest, TxnCommitResponse,
 };
 
 const TXN_ID: [u8; 16] = [0x44; 16];
@@ -1512,17 +1510,50 @@ fn txn_types_round_trip() {
         timeout_seconds: 30,
         started_at_unix_nanos: 1_700_000_000_000_000_000,
     });
-    round_trip(&TxnCommitRequest { txn_id: TXN_ID });
+    round_trip(&TxnCommitRequest {
+        txn_id: TXN_ID,
+        act_as: None,
+    });
     round_trip(&TxnCommitResponse {
         txn_id: TXN_ID,
         committed_at_unix_nanos: 1_700_000_001_000_000_000,
         operations_applied: 3,
     });
-    round_trip(&TxnAbortRequest { txn_id: TXN_ID });
+    round_trip(&TxnAbortRequest {
+        txn_id: TXN_ID,
+        act_as: None,
+    });
     round_trip(&TxnAbortResponse {
         txn_id: TXN_ID,
         operations_discarded: 2,
     });
+}
+
+#[test]
+fn txn_terminal_selected_body_matches_engine() {
+    let body: &[u8] = b"\xa2\x66txn_id\x50\
+        1111111111111111\x66act_as\xa4\x69namespace\x6fdeep_txn_events\
+        \x65space\x66ledger\x67subject\x66keeper\x65grant\x0f";
+    let txn_id = [0x31; 16];
+    let act_as = ActAs {
+        namespace: "deep_txn_events".into(),
+        space: "ledger".into(),
+        subject: "keeper".into(),
+        grant: permissions::STANDARD_SPACE,
+    };
+    let commit = TxnCommitRequest {
+        txn_id,
+        act_as: Some(act_as.clone()),
+    };
+    let abort = TxnAbortRequest {
+        txn_id,
+        act_as: Some(act_as),
+    };
+
+    assert_eq!(to_cbor_bytes(&commit), body);
+    assert_eq!(to_cbor_bytes(&abort), body);
+    assert_eq!(from_cbor_bytes::<TxnCommitRequest>(body).unwrap(), commit);
+    assert_eq!(from_cbor_bytes::<TxnAbortRequest>(body).unwrap(), abort);
 }
 
 async fn serve_txn(mut sock: TcpStream) {
@@ -1646,7 +1677,10 @@ async fn txn_verbs_over_connection() {
 
     let committed = client
         .txn_commit(
-            &TxnCommitRequest { txn_id: TXN_ID },
+            &TxnCommitRequest {
+                txn_id: TXN_ID,
+                act_as: None,
+            },
             &brain_db_sdk::CallOptions::default(),
         )
         .await
@@ -1655,7 +1689,10 @@ async fn txn_verbs_over_connection() {
 
     let aborted = client
         .txn_abort(
-            &TxnAbortRequest { txn_id: TXN_ID },
+            &TxnAbortRequest {
+                txn_id: TXN_ID,
+                act_as: None,
+            },
             &brain_db_sdk::CallOptions::default(),
         )
         .await

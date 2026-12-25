@@ -10995,9 +10995,7 @@ class TxnBeginRequest:
     txn_id: bytes
     timeout_seconds: int
     # Effective identity every write buffered in this transaction commits as.
-    # Delegation is fixed at begin and applies to the whole txn; TXN_COMMIT
-    # carries no act_as of its own. Omitted from the CBOR map when None so the
-    # common single-tenant path stays byte-identical.
+    # Delegation is fixed at begin. Commit and abort may restate the same identity.
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
@@ -11048,13 +11046,22 @@ class TxnCommitRequest:
     """TXN_COMMIT (``0x0041``). Commit the transaction with the given id."""
 
     txn_id: bytes
+    # Optional selector for the identity fixed at begin.
+    act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {"txn_id": self.txn_id}
+        m: dict[str, Any] = {"txn_id": self.txn_id}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnCommitRequest:
-        return cls(_wire_uuid(m["txn_id"], "txn_id"))
+        act_as = m.get("act_as")
+        return cls(
+            _wire_uuid(m["txn_id"], "txn_id"),
+            None if act_as is None else ActAs.from_map(act_as),
+        )
 
 
 @dataclass
@@ -11086,13 +11093,22 @@ class TxnAbortRequest:
     """TXN_ABORT (``0x0042``). Abort the transaction with the given id."""
 
     txn_id: bytes
+    # Optional selector for the identity fixed at begin.
+    act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {"txn_id": self.txn_id}
+        m: dict[str, Any] = {"txn_id": self.txn_id}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnAbortRequest:
-        return cls(_wire_uuid(m["txn_id"], "txn_id"))
+        act_as = m.get("act_as")
+        return cls(
+            _wire_uuid(m["txn_id"], "txn_id"),
+            None if act_as is None else ActAs.from_map(act_as),
+        )
 
 
 @dataclass

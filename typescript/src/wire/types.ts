@@ -12602,10 +12602,8 @@ export interface TxnBeginRequest {
   txnId: WireUuid;
   timeoutSeconds: number;
   /** Effective identity every write buffered in this transaction commits as,
-   * on behalf of the connection principal. Delegation is fixed at begin and
-   * applies to the whole txn; TXN_COMMIT carries no `act_as` of its own.
-   * `null` (the common case, CBOR-omitted) commits as the connection's own
-   * key-bound identity. */
+   * on behalf of the connection principal. Delegation is fixed at begin.
+   * Commit and abort may restate the same identity. */
   actAs?: ActAs | null;
 }
 
@@ -12664,17 +12662,19 @@ export function decodeTxnBeginResponse(bytes: Uint8Array): TxnBeginResponse {
 /** TXN_COMMIT (`0x0041`): apply a transaction's buffered writes. */
 export interface TxnCommitRequest {
   txnId: WireUuid;
+  /** Optional selector for the identity fixed at begin. */
+  actAs?: ActAs | null;
 }
 
 /** Encode a TXN_COMMIT (`0x0041`) request. */
 export function encodeTxnCommit(p: TxnCommitRequest): Uint8Array {
-  return toCbor(new Map<string, unknown>([["txn_id", p.txnId]]));
+  return toCbor(requestMapWithActAs([["txn_id", p.txnId]], p.actAs));
 }
 
 /** Decode a TXN_COMMIT (`0x0041`) request payload. */
 export function decodeTxnCommit(bytes: Uint8Array): TxnCommitRequest {
   const m = asMap(fromCbor(bytes));
-  return { txnId: asUuidBytes(field(m, "txn_id")) };
+  return { txnId: asUuidBytes(field(m, "txn_id")), ...spreadOptActAs(m) };
 }
 
 /** TXN_COMMIT_RESP (`0x00C1`): how many operations the commit applied. */
@@ -12708,17 +12708,19 @@ export function decodeTxnCommitResponse(bytes: Uint8Array): TxnCommitResponse {
 /** TXN_ABORT (`0x0042`): discard a transaction's buffered writes. */
 export interface TxnAbortRequest {
   txnId: WireUuid;
+  /** Optional selector for the identity fixed at begin. */
+  actAs?: ActAs | null;
 }
 
 /** Encode a TXN_ABORT (`0x0042`) request. */
 export function encodeTxnAbort(p: TxnAbortRequest): Uint8Array {
-  return toCbor(new Map<string, unknown>([["txn_id", p.txnId]]));
+  return toCbor(requestMapWithActAs([["txn_id", p.txnId]], p.actAs));
 }
 
 /** Decode a TXN_ABORT (`0x0042`) request payload. */
 export function decodeTxnAbort(bytes: Uint8Array): TxnAbortRequest {
   const m = asMap(fromCbor(bytes));
-  return { txnId: asUuidBytes(field(m, "txn_id")) };
+  return { txnId: asUuidBytes(field(m, "txn_id")), ...spreadOptActAs(m) };
 }
 
 /** TXN_ABORT_RESP (`0x00C2`): confirmation the transaction was discarded. */

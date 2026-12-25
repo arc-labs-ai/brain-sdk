@@ -3,9 +3,8 @@ parity with the Rust SDK.
 
 Two layers of coverage:
 
-  * ``test_read_side_types_round_trip`` — encode -> decode equality for every
-    new wire type (these ops have no conformance corpus, so the guarantee is
-    that the Python structs mirror the Rust structs field-for-field).
+  * Round-trip tests cover the wire types and pin engine bytes for both
+    transaction terminal requests.
   * ``test_*_verbs`` — drive the new unary + streamed verbs against an
     in-process mock server over one connection and check the decoded replies.
 """
@@ -14,11 +13,12 @@ from __future__ import annotations
 
 import socket
 import threading
+from pathlib import Path
 
 from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.wire.cbor import from_cbor, to_cbor
+from brain_db_sdk.wire.cbor import from_cbor, from_cbor_prefix, to_cbor
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -44,6 +44,7 @@ from brain_db_sdk.wire.types import (
     LinkRequest,
     LinkResponse,
     ObservationInput,
+    Permissions,
     PlanBudget,
     PlanRequest,
     PlanResponseFrame,
@@ -191,6 +192,28 @@ def _relation_view() -> RelationView:
 def _round_trip(value, cls) -> None:
     back = cls.from_map(from_cbor(to_cbor(value.to_map())))
     assert back == value, f"{cls.__name__} round-trip mismatch: {back} != {value}"
+
+
+def test_read_side_types_round_trip_terminal_bodies() -> None:
+    corpus = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
+    engine_body = bytes.fromhex(
+        "a26674786e5f69645031313131313131313131313131313131"
+        "666163745f6173a4696e616d6573706163656f646565705f74786e5f6576656e7473"
+        "657370616365666c6564676572677375626a656374666b6565706572656772616e740f"
+    )
+    selector = ActAs("deep_txn_events", "ledger", grant=Permissions.STANDARD_SPACE, subject="keeper")
+
+    for verb, request in (("commit", TxnCommitRequest), ("abort", TxnAbortRequest)):
+        payload = (corpus / f"req_txn_{verb}.bin").read_bytes()
+        _, envelope_size = from_cbor_prefix(payload)
+        omitted_body = payload[envelope_size:]
+        omitted = request(bytes([0x88]) * 16)
+        assert encode_payload(omitted) == omitted_body
+        assert decode_payload(request, omitted_body) == omitted
+
+        selected = request(bytes([0x31]) * 16, act_as=selector)
+        assert encode_payload(selected) == engine_body
+        assert decode_payload(request, engine_body) == selected
 
 
 def test_read_side_types_round_trip() -> None:
