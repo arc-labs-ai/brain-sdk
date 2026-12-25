@@ -33,7 +33,7 @@
  * map with a repeated key is refused, keys compared by their CBOR value.
  */
 
-import { type Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
+import { Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
 
 /** Failures decoding a CBOR payload. */
 export class CborError extends Error {
@@ -94,6 +94,8 @@ export function f64(value: number): F64 {
 const MAJOR_UINT = 0;
 const MAJOR_NEGINT = 1;
 const MAJOR_BYTES = 2;
+const CHUNKED_BYTES = 0x5f;
+const BREAK = 0xff;
 const MAJOR_TEXT = 3;
 const MAJOR_ARRAY = 4;
 const MAJOR_MAP = 5;
@@ -378,19 +380,44 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
 };
 
 /**
- * The cborg tokenizer, with every float token's value wrapped as a `CborFloat`.
+ * The cborg tokenizer, with wire float and chunked byte-string handling.
  *
  * Each float on the wire decodes to its own `CborFloat`; two equal floats in
  * different positions are never the same object.
  */
-class FloatMarkingTokenizer extends Tokenizer {
+class WireTokenizer extends Tokenizer {
   override next(): Token {
+    if (this.data[this.pos()] === CHUNKED_BYTES) return this.chunkedBytes();
     const token = super.next();
     if (Type.equals(token.type, Type.float)) {
       // cborg builds a fresh token for every float, so it is safe to rewrap.
       token.value = new CborFloat(token.value as number);
     }
     return token;
+  }
+
+  private chunkedBytes(): Token {
+    const start = this.pos();
+    this._pos++;
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (this.data[this.pos()] !== BREAK) {
+      const head = this.data[this.pos()];
+      if (head === undefined || head >> 5 !== MAJOR_BYTES || head === CHUNKED_BYTES) {
+        throw new CborError("invalid chunked byte string");
+      }
+      const chunk = super.next().value as Uint8Array;
+      if (chunk.length > 0) chunks.push(chunk);
+      length += chunk.length;
+    }
+    this._pos++;
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return new Token(Type.bytes, bytes, this.pos() - start);
   }
 }
 
@@ -407,7 +434,7 @@ function makeDecodeOptions(bytes: Uint8Array, useMaps: boolean) {
     rejectDuplicateMapKeys: true,
     useMaps,
   };
-  return { ...options, tokenizer: new FloatMarkingTokenizer(bytes, options) };
+  return { ...options, tokenizer: new WireTokenizer(bytes, options) };
 }
 
 /** Decode a single CBOR item, requiring the whole buffer to be consumed. */
@@ -568,6 +595,17 @@ function cborItemLength(bytes: Uint8Array): number {
         return;
       case MAJOR_BYTES:
       case MAJOR_TEXT: {
+        if (initial === CHUNKED_BYTES) {
+          while (byteAt(pos) !== BREAK) {
+            const head = byteAt(pos);
+            if (head >> 5 !== MAJOR_BYTES || head === CHUNKED_BYTES) {
+              throw new CborError("invalid chunked byte string");
+            }
+            walk();
+          }
+          pos += 1;
+          return;
+        }
         const n = Number(readArg(initial));
         pos += n;
         if (pos > bytes.length) throw new CborError("truncated CBOR string");

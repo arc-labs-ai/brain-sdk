@@ -178,7 +178,7 @@ pub mod byte_array16 {
         if deserializer.is_human_readable() {
             deserializer.deserialize_any(ProjectedIdVisitor)
         } else {
-            deserializer.deserialize_bytes(IdVisitor)
+            deserializer.deserialize_any(IdVisitor)
         }
     }
 }

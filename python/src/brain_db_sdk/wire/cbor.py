@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Callable
 
 import cbor2
 
@@ -151,6 +152,18 @@ def from_cbor(data: bytes) -> object:
     return value
 
 
+def _preserve_tag(tag: int) -> Callable[[object, bool], cbor2.CBORTag]:
+    def decode(value: object, _immutable: bool) -> cbor2.CBORTag:
+        return cbor2.CBORTag(tag, value)
+
+    return decode
+
+
+# Preserve wrapper tags cbor2 would otherwise erase so a typed field can
+# distinguish a tagged value from its bare CBOR major type.
+_WRAPPER_TAG_DECODERS = {tag: _preserve_tag(tag) for tag in (25, 28, 29, 256, 55799)}
+
+
 def from_cbor_prefix(data: bytes) -> tuple[object, int]:
     """Decode one CBOR item from the front of ``data``.
 
@@ -166,7 +179,9 @@ def from_cbor_prefix(data: bytes) -> tuple[object, int]:
     """
     consumed, indefinite_key_at = _scan_item(data, 0)
     try:
-        value = cbor2.loads(data[:consumed], allow_duplicate_keys=False)
+        value = cbor2.loads(
+            data[:consumed], allow_duplicate_keys=False, semantic_decoders=_WRAPPER_TAG_DECODERS
+        )
     except Exception as exc:  # cbor2 raises CBORDecodeError subclasses
         if _DUPLICATE_KEY_MESSAGE in str(exc):
             raise DuplicateKeyError(f"CBOR decode failed: {exc}") from exc
