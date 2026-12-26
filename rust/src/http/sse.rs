@@ -11,17 +11,39 @@
 use futures_util::{Stream, StreamExt};
 
 use super::error::BrainHttpError;
-use super::types::{SubscriptionClosed, SubscriptionEvent};
+use super::protocol_error;
+use super::types::{
+    ForgottenEvent, HttpReceipt, LaggedEvent, LifecycleEvent, LiveLaggedEvent, RestoredEvent,
+    SubscriptionClosed, SubscriptionEvent, SupersededEvent,
+};
 
 /// What arrived on the feed.
 #[derive(Clone, Debug)]
 pub enum FeedItem {
+    /// Accounting for opening the subscription.
+    Receipt(Box<HttpReceipt>),
     /// A change.
     Event(Box<SubscriptionEvent>),
+    /// An accepted write's lifecycle transition.
+    Lifecycle(LifecycleEvent),
+    /// A memory was superseded by another memory.
+    Superseded(SupersededEvent),
+    /// A forgotten memory was restored.
+    Restored(RestoredEvent),
+    /// A memory was forgotten.
+    Forgotten(ForgottenEvent),
+    /// The reader fell behind journal retention. The stream can continue.
+    Lagged(LaggedEvent),
+    /// The reader fell behind the live feed and lost live business events.
+    /// The journal lost nothing and the stream continues; the live feed has
+    /// no replay, so refetch the affected state.
+    LiveLagged(LiveLaggedEvent),
     /// The feed closed. Always the last item, and it carries where the feed
     /// got to so the next connection can resume exactly rather than guess.
     Closed(SubscriptionClosed),
 }
+
+type ResponseStream = Box<dyn Stream<Item = reqwest::Result<bytes::Bytes>> + Send + Unpin>;
 
 /// A live change feed.
 ///
@@ -29,14 +51,16 @@ pub enum FeedItem {
 /// backpressures the edge — which backpressures Brain — rather than letting
 /// events pile up unbounded.
 pub struct Subscription {
-    stream: Box<dyn Stream<Item = reqwest::Result<bytes::Bytes>> + Send + Unpin>,
+    /// Brain-assigned identity for the subscription opening.
+    pub server_request_id: Option<crate::ServerRequestId>,
+    stream: Option<ResponseStream>,
     /// Bytes received but not yet forming a complete frame.
     buf: Vec<u8>,
     /// Field accumulator for the frame being built.
     event_name: Option<String>,
     data: String,
     last_id: Option<String>,
-    done: bool,
+    frame_id: Option<String>,
 }
 
 impl std::fmt::Debug for Subscription {
@@ -44,7 +68,7 @@ impl std::fmt::Debug for Subscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Subscription")
             .field("last_id", &self.last_id)
-            .field("done", &self.done)
+            .field("closed", &self.stream.is_none())
             .finish_non_exhaustive()
     }
 }
@@ -52,21 +76,17 @@ impl std::fmt::Debug for Subscription {
 impl Subscription {
     pub(crate) fn new(resp: reqwest::Response) -> Self {
         Self {
-            stream: Box::new(resp.bytes_stream()),
+            server_request_id: super::client::response_request_id(resp.headers()),
+            stream: Some(Box::new(resp.bytes_stream())),
             buf: Vec::new(),
             event_name: None,
             data: String::new(),
             last_id: None,
-            done: false,
+            frame_id: None,
         }
     }
 
-    /// The id of the most recent event — its LSN.
-    ///
-    /// Pass it as `from_lsn` on a reconnect to resume after it. Kept on the
-    /// handle so a caller that loses the connection mid-loop still has it;
-    /// the alternative is remembering every event's lsn yourself purely to
-    /// know where you were.
+    /// The most recent successfully decoded event's opaque ID.
     #[must_use]
     pub fn last_event_id(&self) -> Option<&str> {
         self.last_id.as_deref()
@@ -77,31 +97,52 @@ impl Subscription {
     /// # Errors
     /// A transport failure, or a frame whose JSON does not decode.
     pub async fn next(&mut self) -> Option<Result<FeedItem, BrainHttpError>> {
-        if self.done {
-            return None;
-        }
-        loop {
-            // Anything already buffered may complete a frame without another
-            // read — a single TCP segment often carries several events.
+        while self.stream.is_some() {
             if let Some(item) = self.take_frame() {
+                if matches!(&item, Ok(FeedItem::Closed(_)) | Err(_)) {
+                    self.close();
+                }
                 return Some(item);
             }
-            match self.stream.next().await {
+            match self.stream.as_mut()?.next().await {
                 Some(Ok(chunk)) => self.buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
-                    self.done = true;
+                    self.close();
                     return Some(Err(BrainHttpError::transport(format!(
                         "read subscription stream: {e}"
                     ))));
                 }
                 None => {
-                    self.done = true;
-                    // A clean close with nothing pending is the end of the
-                    // feed, not an error: the edge closes after its terminal
-                    // event, and the caller has already seen that.
-                    return None;
+                    let incomplete = !self.buf.is_empty() || !self.data.is_empty();
+                    self.close();
+                    return incomplete.then(|| Err(protocol_error("truncated subscription frame")));
                 }
             }
+        }
+        None
+    }
+
+    /// Close the response and release the subscription.
+    pub fn close(&mut self) {
+        self.stream = None;
+        self.buf = Vec::new();
+        self.data = String::new();
+        self.event_name = None;
+        self.frame_id = None;
+    }
+
+    /// Read the next event or close the subscription on cancellation.
+    pub async fn next_cancellable(
+        &mut self,
+        cancellation: impl std::future::Future<Output = ()>,
+    ) -> Option<Result<FeedItem, BrainHttpError>> {
+        tokio::select! {
+            biased;
+            () = cancellation => {
+                self.close();
+                None
+            }
+            item = self.next() => item,
         }
     }
 
@@ -114,10 +155,16 @@ impl Subscription {
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-            let line = String::from_utf8_lossy(&line).into_owned();
+            let line = match String::from_utf8(line) {
+                Ok(line) => line,
+                Err(error) => {
+                    return Some(Err(protocol_error(format!("invalid SSE UTF-8: {error}"))))
+                }
+            };
 
             if line.is_empty() {
                 // Blank line dispatches the frame.
+                let id = self.frame_id.take();
                 if self.data.is_empty() {
                     // A keep-alive comment produces no data; nothing to
                     // dispatch, keep reading.
@@ -126,7 +173,15 @@ impl Subscription {
                 }
                 let name = self.event_name.take();
                 let data = std::mem::take(&mut self.data);
-                return Some(Self::decode(name.as_deref(), &data));
+                let item = Self::decode(name.as_deref(), &data, id.as_deref());
+                match &item {
+                    Ok(FeedItem::Closed(closed)) if closed.final_cursor.is_some() => {
+                        self.last_id.clone_from(&closed.final_cursor);
+                    }
+                    Ok(_) if id.is_some() => self.last_id = id,
+                    _ => {}
+                }
+                return Some(item);
             }
             // A comment — the keep-alive the edge sends on an idle feed.
             if line.starts_with(':') {
@@ -138,7 +193,12 @@ impl Subscription {
             };
             match field {
                 "event" => self.event_name = Some(value.to_owned()),
-                "id" => self.last_id = Some(value.to_owned()),
+                "id" => {
+                    if value.contains('\0') {
+                        return Some(Err(protocol_error("invalid SSE event ID")));
+                    }
+                    self.frame_id = Some(value.to_owned());
+                }
                 "data" => {
                     if !self.data.is_empty() {
                         self.data.push('\n');
@@ -152,15 +212,38 @@ impl Subscription {
         None
     }
 
-    fn decode(name: Option<&str>, data: &str) -> Result<FeedItem, BrainHttpError> {
-        if name == Some("closed") {
-            return serde_json::from_str(data)
-                .map(FeedItem::Closed)
-                .map_err(|e| BrainHttpError::transport(format!("decode subscription close: {e}")));
-        }
-        serde_json::from_str(data)
-            .map(|e| FeedItem::Event(Box::new(e)))
-            .map_err(|e| BrainHttpError::transport(format!("decode subscription event: {e}")))
+    fn decode(
+        name: Option<&str>,
+        data: &str,
+        id: Option<&str>,
+    ) -> Result<FeedItem, BrainHttpError> {
+        let cursor = || {
+            id.filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    let frame = name.unwrap_or("message");
+                    protocol_error(format!("subscription {frame} frame has no event ID"))
+                })
+        };
+        let item = match name {
+            Some("receipt") => HttpReceipt::decode_opening(data).map(FeedItem::Receipt),
+            Some("closed") => SubscriptionClosed::decode(data).map(FeedItem::Closed),
+            Some("lifecycle") => LifecycleEvent::decode(data, cursor()?).map(FeedItem::Lifecycle),
+            Some("superseded") => {
+                SupersededEvent::decode(data, cursor()?).map(FeedItem::Superseded)
+            }
+            Some("restored") => RestoredEvent::decode(data, cursor()?).map(FeedItem::Restored),
+            Some("forgotten") => ForgottenEvent::decode(data, cursor()?).map(FeedItem::Forgotten),
+            Some("lagged") => LaggedEvent::decode(data, cursor()?).map(FeedItem::Lagged),
+            Some("live_lagged") => {
+                LiveLaggedEvent::decode(data, cursor()?).map(FeedItem::LiveLagged)
+            }
+            _ => serde_json::from_str(data).map(|event| FeedItem::Event(Box::new(event))),
+        };
+        item.map_err(|error| {
+            let frame = name.unwrap_or("message");
+            protocol_error(format!("decode subscription frame ({frame}): {error}"))
+        })
     }
 }
 
@@ -170,26 +253,34 @@ mod tests {
 
     /// Drive the frame parser directly: it is the part with the logic, and it
     /// needs no socket.
-    fn feed(chunks: &[&str]) -> Vec<FeedItem> {
+    fn frames(chunks: &[&str]) -> Vec<Result<FeedItem, BrainHttpError>> {
         let mut sub = Subscription {
-            stream: Box::new(futures_util::stream::empty()),
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
             buf: Vec::new(),
             event_name: None,
             data: String::new(),
             last_id: None,
-            done: false,
+            frame_id: None,
         };
         let mut out = Vec::new();
         for c in chunks {
             sub.buf.extend_from_slice(c.as_bytes());
             while let Some(item) = sub.take_frame() {
-                out.push(item.expect("frame decodes"));
+                out.push(item);
             }
         }
         out
     }
 
-    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":1,"text":"hi","kind":1,"salience":0.5,"timestamp_unix_nanos":7,"lsn":42}"#;
+    fn feed(chunks: &[&str]) -> Vec<FeedItem> {
+        frames(chunks)
+            .into_iter()
+            .map(|item| item.expect("frame decodes"))
+            .collect()
+    }
+
+    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":"1","text":"hi","kind":"semantic","salience":0.5,"timestamp_unix_nanos":7,"lsn":"42"}"#;
 
     #[test]
     fn a_frame_split_across_chunks_still_arrives() {
@@ -223,27 +314,171 @@ mod tests {
     }
 
     #[test]
+    fn the_opening_receipt_decodes_from_an_object_only() {
+        let receipt = r#"{"op":"subscribe","server_request_id":"0123456789abcdef0123456789abcdef","replayed":false,"stages_us":{},"total_us":3,"outcome":{"kind":"ok"}}"#;
+        let items = feed(&[&format!(
+            "event: receipt\ndata: {{\"receipt\":{receipt}}}\n\n"
+        )]);
+        let [FeedItem::Receipt(opened)] = items.as_slice() else {
+            panic!("expected the opening receipt")
+        };
+        assert_eq!(opened.op, "subscribe");
+
+        for data in [
+            format!("[{receipt}]"),
+            r#"{"receipt":["subscribe","0123456789abcdef0123456789abcdef",false,{},3]}"#.to_owned(),
+        ] {
+            let items = frames(&[&format!("event: receipt\ndata: {data}\n\n")]);
+            let [Err(error)] = items.as_slice() else {
+                panic!("a positional opening was accepted: {data}")
+            };
+            assert!(error.to_string().contains("sequence"), "{data}: {error}");
+        }
+    }
+
+    #[test]
     fn the_terminal_event_is_distinguished_by_its_name() {
         let items = feed(&[r#"event: closed
-data: {"final_lsn":99,"reason":"unsubscribed"}
+data: {"final_cursor":"generation:99","reason":"unsubscribed"}
 
 "#]);
         let FeedItem::Closed(c) = &items[0] else {
             panic!("expected the close")
         };
-        assert_eq!(c.final_lsn, 99);
+        assert_eq!(c.final_cursor.as_deref(), Some("generation:99"));
         assert_eq!(c.reason, "unsubscribed");
+    }
+
+    #[tokio::test]
+    async fn named_journal_frames_decode_and_advance_the_cursor() {
+        use super::super::types::HttpForgetMode;
+
+        let frames = r#"event: superseded
+id: journal:1
+data: {"memory_id":"340282366920938463463374607431768211455","superseded_by":"42"}
+
+event: restored
+id: journal:2
+data: {"memory_id":"42"}
+
+event: forgotten
+id: journal:3
+data: {"memory_id":"42","mode":"soft"}
+
+"#;
+        let mut sub = Subscription {
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
+            buf: frames.as_bytes().to_vec(),
+            event_name: None,
+            data: String::new(),
+            last_id: None,
+            frame_id: None,
+        };
+        let Some(Ok(FeedItem::Superseded(event))) = sub.next().await else {
+            panic!("expected a superseded event");
+        };
+        assert_eq!(event.memory_id, u128::MAX);
+        assert_eq!(event.superseded_by, 42);
+        assert_eq!(event.cursor(), "journal:1");
+        assert_eq!(sub.last_event_id(), Some("journal:1"));
+
+        let Some(Ok(FeedItem::Restored(event))) = sub.next().await else {
+            panic!("expected a restored event");
+        };
+        assert_eq!(event.memory_id, 42);
+        assert_eq!(event.cursor(), "journal:2");
+        assert_eq!(sub.last_event_id(), Some("journal:2"));
+
+        let Some(Ok(FeedItem::Forgotten(event))) = sub.next().await else {
+            panic!("expected a forgotten event");
+        };
+        assert_eq!(event.memory_id, 42);
+        assert_eq!(event.mode, HttpForgetMode::Soft);
+        assert_eq!(event.cursor(), "journal:3");
+        assert_eq!(sub.last_event_id(), Some("journal:3"));
+
+        for (frame, detail) in [
+            (
+                "event: forgotten\nid: journal:4\ndata: {\"memory_id\":\"42\",\"mode\":\"purge\"}\n\n",
+                "unknown variant",
+            ),
+            (
+                "event: forgotten\ndata: {\"memory_id\":\"42\",\"mode\":\"soft\"}\n\n",
+                "no event ID",
+            ),
+        ] {
+            sub.stream = Some(Box::new(futures_util::stream::empty()));
+            sub.buf.extend_from_slice(frame.as_bytes());
+            let error = sub.next().await.expect("frame arrives").unwrap_err();
+            assert_eq!(error.code, "protocol");
+            assert!(error.message.contains("forgotten"));
+            assert!(error.message.contains(detail));
+            assert_eq!(sub.last_event_id(), Some("journal:3"));
+            assert!(sub.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_feed_loss_frame_decodes_and_the_feed_continues() {
+        let frames = r#"event: live_lagged
+id: journal:42
+data: {"missed":"7"}
+
+event: restored
+id: journal:43
+data: {"memory_id":"42"}
+
+"#;
+        let mut sub = Subscription {
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
+            buf: frames.as_bytes().to_vec(),
+            event_name: None,
+            data: String::new(),
+            last_id: None,
+            frame_id: None,
+        };
+        let Some(Ok(FeedItem::LiveLagged(event))) = sub.next().await else {
+            panic!("expected a live_lagged notice");
+        };
+        assert_eq!(event.missed, 7);
+        assert_eq!(event.cursor(), "journal:42");
+        assert_eq!(sub.last_event_id(), Some("journal:42"));
+        let Some(Ok(FeedItem::Restored(event))) = sub.next().await else {
+            panic!("expected the feed to continue after the notice");
+        };
+        assert_eq!(event.cursor(), "journal:43");
+
+        for (frame, detail) in [
+            (
+                "event: live_lagged\ndata: {\"missed\":\"7\"}\n\n",
+                "no event ID",
+            ),
+            (
+                "event: live_lagged\nid: journal:44\ndata: {\"missed\":7}\n\n",
+                "live_lagged",
+            ),
+        ] {
+            sub.stream = Some(Box::new(futures_util::stream::empty()));
+            sub.buf.extend_from_slice(frame.as_bytes());
+            let error = sub.next().await.expect("frame arrives").unwrap_err();
+            assert_eq!(error.code, "protocol");
+            assert!(error.message.contains(detail), "{}", error.message);
+            assert!(sub.next().await.is_none());
+        }
     }
 
     #[test]
     fn the_last_id_is_remembered_for_resumption() {
         let mut sub = Subscription {
-            stream: Box::new(futures_util::stream::empty()),
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
             buf: format!("id: 7\ndata: {EVENT}\n\n").into_bytes(),
             event_name: None,
             data: String::new(),
             last_id: None,
-            done: false,
+            frame_id: None,
         };
         let _ = sub.take_frame();
         // Without this a caller that loses the connection mid-loop has to

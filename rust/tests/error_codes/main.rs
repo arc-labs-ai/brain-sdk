@@ -84,7 +84,7 @@ fn missing_is_terminal_and_unavailable_is_retryable() {
     assert!(unavailable.is_llm_credential_unavailable());
     assert!(
         unavailable.is_retryable(),
-        "a broker blip must not permanently fail a tenant that has a key"
+        "a transient credential-store read must not permanently fail a tenant that has a key"
     );
 }
 
@@ -103,14 +103,12 @@ fn act_as_denial_is_never_retryable() {
 
 #[test]
 fn across_the_whole_16_bit_code_space_exactly_three_codes_match() {
-    // `from_raw` is total by contract — an unknown code maps to `Unknown`
-    // rather than failing — so every one of the 65_536 possible wire values is
-    // a legal input here. Sweeping all of them is the only way to be sure a
-    // predicate answers for exactly its own code and nothing else, including
-    // codes a future server adds that this build maps to `Unknown`.
     let mut matched: Vec<(u16, &str)> = Vec::new();
     for raw in 0..=u16::MAX {
-        let err = server_error(ErrorCodeWire::from_raw(raw), ErrorCategoryWire::Internal);
+        let Ok(code) = serde_json::from_value::<ErrorCodeWire>(raw.into()) else {
+            continue;
+        };
+        let err = server_error(code, ErrorCategoryWire::Internal);
         if err.is_act_as_denied() {
             matched.push((raw, "act_as_denied"));
         }
@@ -145,10 +143,6 @@ fn no_predicate_fires_for_any_non_server_failure() {
         BrainError::Protocol("x".into()),
         BrainError::Closed,
         BrainError::Timeout(std::time::Duration::from_secs(1)),
-        BrainError::VersionMismatch {
-            chosen: 9,
-            supported: vec![1],
-        },
     ];
     for err in failures {
         assert!(!err.is_act_as_denied(), "{err:?}");
@@ -173,10 +167,6 @@ fn a_predicate_ignores_the_category_and_answers_on_the_code_alone() {
         ErrorCategoryWire::Internal,
         ErrorCategoryWire::Unavailable,
         ErrorCategoryWire::OperatorIntervention,
-        // The SDK-only catch-all. A newer server's category decodes to this,
-        // and a predicate keyed on the code must still answer correctly when
-        // the category is one this build cannot name.
-        ErrorCategoryWire::Unknown,
     ];
     for category in every_category {
         assert!(
@@ -188,14 +178,4 @@ fn a_predicate_ignores_the_category_and_answers_on_the_code_alone() {
             "{category:?}"
         );
     }
-}
-
-#[test]
-fn an_unknown_code_claims_nothing() {
-    // A newer server's code decodes to `Unknown`. The caller must fall back to
-    // the category rather than be told it is one of these three.
-    let err = server_error(ErrorCodeWire::Unknown, ErrorCategoryWire::Internal);
-    assert!(!err.is_act_as_denied());
-    assert!(!err.is_llm_credential_missing());
-    assert!(!err.is_llm_credential_unavailable());
 }

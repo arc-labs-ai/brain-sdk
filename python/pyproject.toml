@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "brain-db-sdk"
 version = "0.4.5" # x-release-please-version
-description = "Python client SDK for the Brain memory database. Speaks Brain's BRN0 wire protocol directly over TCP."
+description = "Python client SDK for the Brain memory database. Speaks Brain's BRNF wire protocol directly over TCP."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -29,7 +29,9 @@ dependencies = [
   # loads() lets a peer crash the client with a <100KB deeply-nested payload.
   # 5.9 added the nesting-depth cap that turns that into a clean
   # CBORDecodeError. See tests/test_malformed.py, which pins the behaviour.
-  "cbor2>=5.9",
+  # >=6.1 is the feature floor: wire/cbor.py decodes with
+  # allow_duplicate_keys=False, which 6.1.0 added.
+  "cbor2>=6.1",
   # CRC32C is implemented in pure Python (wire/crc32c.py) — no native or
   # network dependency for a core checksum.
 ]
@@ -135,7 +137,7 @@ ignore = [
   "D105", #   8. undocumented magic method: `__enter__`/`__exit__`/`__iter__`
   #      mean exactly what the protocol says they mean.
   "N818", #  11. exception names must end in "Error": these mirror the Rust
-  #      SDK's variant names (VersionMismatch, ConnectionClosed) so
+  #      SDK's variant names (ProtocolError, ConnectionClosed) so
   #      the three SDKs read the same.
 
   # -- thresholds, not defects --------------------------------------------

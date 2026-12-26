@@ -18,7 +18,12 @@ async fn soft_forget_removes_from_recall() {
     let (client, _agent) = it.connect_fresh().await;
 
     let enc = EncodeBuilder::new("The meeting is scheduled for Tuesday.").build();
-    let id = client.encode(&enc).await.expect("encode").memory_id;
+    let id = client
+        .encode(&enc, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode")
+        .value
+        .memory_id;
 
     // First wait until it is actually recallable, so the post-forget assertion
     // is meaningful (not vacuously true because the index lagged).
@@ -35,7 +40,10 @@ async fn soft_forget_removes_from_recall() {
     );
 
     client
-        .forget(&ForgetBuilder::new(id).mode(ForgetMode::Soft).build())
+        .forget(
+            &ForgetBuilder::new(id).mode(ForgetMode::Soft).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("soft forget");
 
@@ -59,18 +67,29 @@ async fn hard_forget_is_idempotent_on_missing() {
     let (client, _agent) = it.connect_fresh().await;
 
     let enc = EncodeBuilder::new("A secret worth zeroing immediately.").build();
-    let id = client.encode(&enc).await.expect("encode").memory_id;
+    let id = client
+        .encode(&enc, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode")
+        .value
+        .memory_id;
 
     // Hard FORGET zeroes the slot now.
     client
-        .forget(&ForgetBuilder::new(id).hard().build())
+        .forget(
+            &ForgetBuilder::new(id).hard().build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("hard forget");
 
     // FORGET is lenient: forgetting an already-gone id is a no-op success, so a
     // retry (at-least-once delivery) is safe.
     client
-        .forget(&ForgetBuilder::new(id).hard().build())
+        .forget(
+            &ForgetBuilder::new(id).hard().build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("second hard forget is an idempotent no-op");
     client.close().await.expect("close");

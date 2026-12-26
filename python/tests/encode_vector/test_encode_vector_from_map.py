@@ -26,7 +26,6 @@ def _map(**overrides: object) -> dict:
         "kind": MemoryKind.EPISODIC,
         "salience_hint": 0.5,
         "edges": [],
-        "request_id": b"\x11" * 16,
         "txn_id": None,
         "deduplicate": False,
     }
@@ -61,6 +60,5 @@ def test_the_other_fields_survive_the_positional_call() -> None:
     assert req.kind == MemoryKind.EPISODIC
     assert req.salience_hint == 0.5
     assert req.edges == []
-    assert req.request_id == b"\x11" * 16
     assert req.txn_id is None
     assert req.deduplicate is True

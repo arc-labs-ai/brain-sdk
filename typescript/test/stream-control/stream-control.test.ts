@@ -12,9 +12,9 @@
 import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -55,7 +55,6 @@ async function serve(sock: net.Socket): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -76,6 +75,7 @@ async function serve(sock: net.Socket): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -85,6 +85,7 @@ async function serve(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -149,12 +150,13 @@ describe("stream control", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const replaced = await client.replaceSchema({
-        schemaDocument: "entity Person {}",
-        forceDropExisting: true,
-        scope: SchemaScope.Namespace,
-        requestId: newId(),
-      });
+      const replaced = (
+        await client.replaceSchema({
+          schemaDocument: "entity Person {}",
+          forceDropExisting: true,
+          scope: SchemaScope.Namespace,
+        })
+      ).value;
       expect(replaced.schemaVersion).toBe(4);
       expect(
         replaced.droppedCount,

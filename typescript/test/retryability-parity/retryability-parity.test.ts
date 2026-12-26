@@ -27,7 +27,6 @@ import {
   ProtocolError,
   ServerError,
   TransportError,
-  VersionMismatch,
   isRetryable,
 } from "../../src/errors.js";
 import { ErrorCategoryWire, WireErrorCode } from "../../src/wire/types.js";
@@ -70,11 +69,9 @@ const CASES: Array<[string, unknown, boolean]> = [
   // A category newer than this build. Must default to not retrying: the
   // allowlist in `isRetryable` makes that automatic, and this row pins it so
   // a future denylist rewrite fails here.
-  ["server Unknown", serverError(ErrorCategoryWire.Unknown), false],
 
   // Client-side faults — a repeat sends the same wrong thing.
   ["a protocol violation", new ProtocolError("unexpected opcode"), false],
-  ["a version mismatch", new VersionMismatch(99, [1]), false],
   ["a bare BrainError", new BrainError("something"), false],
 
   // Not one of ours at all.

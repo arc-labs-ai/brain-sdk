@@ -3,16 +3,17 @@
  * reach verb parity with the Rust + Python SDKs: LINK/UNLINK, PLAN, REASON,
  * TXN, GET_CAPABILITIES, ENTITY/STATEMENT read-side views, RELATION views,
  * SCHEMA get/list/validate, and the SUBSCRIBE event union (cognitive +
- * typed-graph + edge + stage variants).
+ * typed-graph + edge variants).
  *
- * These ops have no conformance corpus, so correctness rides on the encoders
- * mirroring the Rust structs field-for-field; a stable round-trip plus the
- * shared CBOR codec (already corpus-pinned) is the drift guard here.
+ * Transaction terminal requests also pin the selector-free corpus and the
+ * delegated body emitted by the engine.
  */
 
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 
 import {
+  ClaimStateWire,
   EdgeKindWire,
   EventType,
   MemoryKindWire,
@@ -20,9 +21,12 @@ import {
   PlanStrategy,
   ReasonStatus,
   SchemaScope,
-  StageAuditStatus,
-  StageKind,
-  StageOutcome,
+  decodeEmbedCredentialDelete,
+  decodeEmbedCredentialDeleteResponse,
+  decodeEmbedCredentialGet,
+  decodeEmbedCredentialGetResponse,
+  decodeEmbedCredentialPut,
+  decodeEmbedCredentialPutResponse,
   decodeEntityGetResponse,
   decodeEntityList,
   decodeEntityListResponse,
@@ -60,6 +64,12 @@ import {
   decodeUnlinkResponse,
   decodeUnsubscribe,
   decodeUnsubscribeResponse,
+  encodeEmbedCredentialDelete,
+  encodeEmbedCredentialDeleteResponse,
+  encodeEmbedCredentialGet,
+  encodeEmbedCredentialGetResponse,
+  encodeEmbedCredentialPut,
+  encodeEmbedCredentialPutResponse,
   encodeEntityGetResponse,
   encodeEntityList,
   encodeEntityListResponse,
@@ -97,12 +107,14 @@ import {
   encodeUnlinkResponse,
   encodeUnsubscribe,
   encodeUnsubscribeResponse,
+  Permissions,
   ResolutionOutcomeWire,
   type EntityView,
   type RelationView,
   type StatementView,
   type SubscriptionEvent,
 } from "../../src/wire/types.js";
+import { readBin } from "../common/_corpus.js";
 
 const ID16 = (b: number): Uint8Array => new Uint8Array(16).fill(b);
 
@@ -115,6 +127,7 @@ function rt<T>(encode: (v: T) => Uint8Array, decode: (b: Uint8Array) => T, value
 const ENTITY_VIEW: EntityView = {
   entityId: ID16(0x11),
   entityTypeId: 7,
+  kind: "person",
   canonicalName: "Ada Lovelace",
   normalizedName: "ada lovelace",
   aliases: ["Ada"],
@@ -134,6 +147,9 @@ const STATEMENT_VIEW: StatementView = {
   subjectPendingAuditId: new Uint8Array(16),
   predicate: "born_in",
   object: { kind: "Value", value: { kind: "Integer", value: 1815n } },
+  subjectCaption: { name: "Ada Lovelace", kind: "person" },
+  objectCaption: { name: null, kind: null },
+  polarity: "negative",
   confidence: 0.75,
   evidence: { kind: "Inline", ids: [ID16(0x44)] },
   extractorId: 0,
@@ -151,16 +167,25 @@ const STATEMENT_VIEW: StatementView = {
   tombstoneReason: 0,
   flags: 0,
   isStateful: true,
+  state: ClaimStateWire.Current,
 };
 
 const RELATION_VIEW: RelationView = {
-  relationId: ID16(0x33),
+  identity: {
+    relationId: ID16(0x33),
+    relationType: "collaborated_with",
+    symmetric: true,
+    evidence: { count: 2, sources: [{ memoryId: (1n << 127n) | 0x66n }] },
+  },
   chainRoot: ID16(0x33),
-  relationType: "collaborated_with",
+  polarity: "positive",
+  modality: "actual",
+  recurrence: "single",
   fromEntity: ID16(0x11),
   toEntity: ID16(0x55),
+  fromCaption: { name: "Ada Lovelace", kind: "person" },
+  toCaption: { name: "Charles Babbage", kind: null },
   propertiesBlob: new Uint8Array(0),
-  evidence: { kind: "Overflow", id: ID16(0x66) },
   extractorId: 1,
   extractedAtUnixNanos: 9n,
   confidence: 0.25,
@@ -171,7 +196,6 @@ const RELATION_VIEW: RelationView = {
   supersedes: new Uint8Array(16),
   tombstoned: false,
   tombstonedAtUnixNanos: 0n,
-  flags: 1,
 };
 
 describe("LINK / UNLINK round-trip", () => {
@@ -181,7 +205,6 @@ describe("LINK / UNLINK round-trip", () => {
       target: 2n,
       kind: EdgeKindWire.Caused,
       weight: 0.5,
-      requestId: ID16(0xaa),
       txnId: null,
       actAs: null,
     });
@@ -200,7 +223,6 @@ describe("LINK / UNLINK round-trip", () => {
       source: 3n,
       target: 4n,
       kind: EdgeKindWire.Contradicts,
-      requestId: ID16(0xbb),
       txnId: ID16(0xcc),
       actAs: null,
     });
@@ -221,7 +243,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 8, maxWallTimeMs: 1000, maxBranchesExplored: 64 },
       strategyHint: PlanStrategy.AStar,
       sessionFilter: [1n, 2n],
-      requestId: ID16(0x01),
       txnId: null,
       trace: false,
       actAs: null,
@@ -232,7 +253,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 4, maxWallTimeMs: 500, maxBranchesExplored: 16 },
       strategyHint: null,
       sessionFilter: null,
-      requestId: null,
       txnId: null,
       trace: true,
       actAs: null,
@@ -274,7 +294,6 @@ describe("REASON round-trip", () => {
       sessionFilter: [9n],
       maxInferences: 10,
       budgetWallTimeMs: 2000,
-      requestId: ID16(0x02),
       txnId: null,
       trace: false,
       actAs: null,
@@ -305,6 +324,37 @@ describe("REASON round-trip", () => {
 });
 
 describe("TXN round-trip", () => {
+  it.each([
+    ["req_txn_commit", encodeTxnCommit, decodeTxnCommit],
+    ["req_txn_abort", encodeTxnAbort, decodeTxnAbort],
+  ] as const)("%s matches the engine with and without a selector", (name, encode, decode) => {
+    const omitted = { txnId: ID16(0x88) };
+    const corpusBody = readBin(name);
+    expect(encode(omitted)).toEqual(corpusBody);
+    expect(encode({ ...omitted, actAs: null })).toEqual(corpusBody);
+    expect(decode(corpusBody)).toEqual(omitted);
+
+    const selected = {
+      txnId: ID16(0x31),
+      actAs: {
+        namespace: "deep_txn_events",
+        space: "ledger",
+        subject: "keeper",
+        grant: Permissions.StandardSpace,
+      },
+    };
+    const engineBody = new Uint8Array(
+      Buffer.from(
+        "a26674786e5f69645031313131313131313131313131313131" +
+          "666163745f6173a4696e616d6573706163656f646565705f74786e5f6576656e7473" +
+          "657370616365666c6564676572677375626a656374666b6565706572656772616e740f",
+        "hex",
+      ),
+    );
+    expect(encode(selected)).toEqual(engineBody);
+    expect(decode(engineBody)).toEqual(selected);
+  });
+
   it("begin / commit / abort", () => {
     rt(encodeTxnBegin, decodeTxnBegin, { txnId: ID16(0x10), timeoutSeconds: 30, actAs: null });
     rt(encodeTxnBeginResponse, decodeTxnBeginResponse, {
@@ -346,10 +396,12 @@ describe("ENTITY read-side round-trip", () => {
     rt(encodeEntityGetResponse, decodeEntityGetResponse, {
       entity: ENTITY_VIEW,
       resolvedFrom: [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)],
+      duplicateCandidates: [new Uint8Array(16).fill(9)],
     });
     rt(encodeEntityList, decodeEntityList, {
       entityTypeId: 7,
       namePrefix: "Ada",
+      kind: "person",
       mentionCountMin: 1,
       includeTombstoned: false,
       includeMerged: false,
@@ -371,7 +423,6 @@ describe("ENTITY read-side round-trip", () => {
       resolutionContext: "she joined in 2020",
       entityTypeHint: 1,
       allowCreate: true,
-      requestId: ID16(0x30),
       actAs: null,
     });
     rt(encodeEntityResolveResponse, decodeEntityResolveResponse, {
@@ -431,8 +482,8 @@ describe("RELATION read-side round-trip", () => {
     rt(encodeRelationListFrom, decodeRelationListFrom, {
       fromEntity: ID16(0x11),
       relationTypeFilter: "",
-      timeRangeStartUnixNanos: 0n,
-      timeRangeEndUnixNanos: 0n,
+      labelFilter: "",
+      validity: "any",
       includeSuperseded: false,
       includeTombstoned: false,
       limit: 25,
@@ -448,8 +499,8 @@ describe("RELATION read-side round-trip", () => {
     rt(encodeRelationListTo, decodeRelationListTo, {
       toEntity: ID16(0x55),
       relationTypeFilter: "collaborated_with",
-      timeRangeStartUnixNanos: 1n,
-      timeRangeEndUnixNanos: 2n,
+      labelFilter: "works with",
+      validity: { window: { fromUnixNanos: 1n, toUnixNanos: 2n } },
       includeSuperseded: true,
       includeTombstoned: true,
       limit: 25,
@@ -467,7 +518,6 @@ describe("SCHEMA read-side round-trip", () => {
       schemaVersion: 3,
       schemaDocument: "entity Person {}",
       uploadedAtUnixNanos: 77n,
-      validatorVersion: 1,
     });
     rt(encodeSchemaList, decodeSchemaList, {
       namespace: "people",
@@ -480,7 +530,6 @@ describe("SCHEMA read-side round-trip", () => {
         {
           schemaVersion: 3,
           uploadedAtUnixNanos: 77n,
-          validatorVersion: 1,
           hasSourceText: true,
         },
       ],
@@ -519,14 +568,14 @@ describe("SUBSCRIBE round-trip", () => {
         memoryIds: [42n, 43n],
       },
       includeHistory: true,
-      fromLsn: 100n,
+      fromCursor: { generation: new Uint8Array(16), position: 100n },
       maxInflight: 64,
       actAs: { namespace: "acme", space: "acme:user2" },
     });
     rt(encodeSubscribe, decodeSubscribe, {
       filter: { sessionFilter: null, kinds: null, similarTo: null, spaces: null, memoryIds: null },
       includeHistory: false,
-      fromLsn: null,
+      fromCursor: null,
       maxInflight: 8,
       actAs: null,
     });
@@ -536,11 +585,11 @@ describe("SUBSCRIBE round-trip", () => {
     rt(encodeUnsubscribe, decodeUnsubscribe, { targetStreamId: 5 });
     rt(encodeUnsubscribeResponse, decodeUnsubscribeResponse, {
       targetStreamId: 5,
-      finalLsn: 999n,
+      finalCursor: { generation: new Uint8Array(16), position: 999n },
     });
   });
 
-  it("cognitive event (no graph/edge/stage payload)", () => {
+  it("cognitive event (no graph or edge payload)", () => {
     const ev: SubscriptionEvent = {
       eventType: EventType.Encoded,
       memoryId: 42n,
@@ -552,9 +601,6 @@ describe("SUBSCRIBE round-trip", () => {
       lsn: 7n,
       graphPayload: null,
       edgePayload: null,
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
@@ -574,9 +620,6 @@ describe("SUBSCRIBE round-trip", () => {
         value: { entityId: ID16(0x11), entityTypeId: 7, canonicalName: "Ada" },
       },
       edgePayload: null,
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
@@ -605,72 +648,68 @@ describe("SUBSCRIBE round-trip", () => {
         supersededRelationId: null,
         origin: 1,
       },
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
+});
 
-  it("stage-completed event (stage fields populated)", () => {
-    const ev: SubscriptionEvent = {
-      eventType: EventType.StageCompleted,
-      memoryId: 42n,
-      sessionId: 1n,
-      text: "",
-      kind: MemoryKindWire.Episodic,
-      salience: 0.0,
-      timestampUnixNanos: 1n,
-      lsn: 2n,
-      graphPayload: null,
-      edgePayload: null,
-      stageKind: StageKind.Extractor,
-      stageOutcome: StageOutcome.Ok,
-      stagePayload: {
-        kind: "Extractor",
-        value: {
-          entityCount: 2,
-          statementCount: 3,
-          relationCount: 1,
-          // Non-zero so the yield counts are pinned to survive the round
-          // trip rather than defaulting. `hasActiveSchema` is the
-          // denominator for `undeclaredEntityCount`: without a declared
-          // schema there is no vocabulary to be outside of.
-          droppedCount: 4,
-          contradictionCount: 1,
-          undeclaredEntityCount: 2,
-          hasActiveSchema: true,
-          auditStatus: StageAuditStatus.Succeeded,
-          errorMessage: "",
-        },
-      },
-    };
-    rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
+/**
+ * The embedding-credential family has no conformance corpus — brain blesses no
+ * vectors for 0x007A..0x007C — so the round-trip below plus the corpus-pinned
+ * CBOR codec is the only drift guard these three ops have. It is weaker than a
+ * golden vector and does not substitute for one.
+ *
+ * `credential: null` is covered because the server's `Option` carries no
+ * `skip_serializing_if`: absence is an explicit CBOR null, not a missing key,
+ * and an encoder that omitted it would still decode back to `null` here —
+ * which is exactly the hole a golden vector closes.
+ */
+describe("EMBED_CREDENTIAL round-trip", () => {
+  it("put request + response", () => {
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      actAs: { namespace: "tenant-acme", space: "support-bot:user123" },
+    });
+    rt(encodeEmbedCredentialPutResponse, decodeEmbedCredentialPutResponse, {
+      provider: "openai-small",
+      model: "text-embedding-3-small",
+      vectorSpace: "openai/text-embedding-3-small@1536",
+      fingerprint: "…4f2a",
+      createdAtUnixNanos: 1_767_225_600_000_000_000n,
+      replaced: true,
+      probe: "ok",
+    });
   });
 
-  it("stage-completed event (hype stage)", () => {
-    const ev: SubscriptionEvent = {
-      eventType: EventType.StageCompleted,
-      memoryId: 42n,
-      sessionId: 1n,
-      text: "",
-      kind: MemoryKindWire.Episodic,
-      salience: 0.0,
-      timestampUnixNanos: 1n,
-      lsn: 2n,
-      graphPayload: null,
-      edgePayload: null,
-      stageKind: StageKind.Hype,
-      stageOutcome: StageOutcome.Ok,
-      stagePayload: {
-        kind: "Hype",
-        value: {
-          questionsWritten: 4,
-          costMicroUsd: 1200n,
-          errorMessage: "",
-        },
+  it("get request + response, installed and absent", () => {
+    rt(encodeEmbedCredentialGet, decodeEmbedCredentialGet, { actAs: null });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: {
+        provider: "openai-small",
+        model: "text-embedding-3-small",
+        vectorSpace: "openai/text-embedding-3-small@1536",
+        fingerprint: "…4f2a",
+        createdAtUnixNanos: 1_767_225_600_000_000_000n,
+        inherited: true,
       },
-    };
-    rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
+    });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: null,
+    });
+  });
+
+  it("delete request + response", () => {
+    rt(encodeEmbedCredentialDelete, decodeEmbedCredentialDelete, {
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialDeleteResponse, decodeEmbedCredentialDeleteResponse, {
+      existed: false,
+    });
   });
 });

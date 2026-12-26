@@ -42,7 +42,7 @@ def _server_error(category: int, retry_after_ms: int | None = None) -> ServerErr
 async def test_a_transient_failure_is_retried_and_then_succeeds() -> None:
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         if calls < 3:
@@ -56,7 +56,7 @@ async def test_a_transient_failure_is_retried_and_then_succeeds() -> None:
 async def test_a_first_attempt_that_works_is_not_retried() -> None:
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         return "ok"
@@ -72,7 +72,7 @@ async def test_the_operation_is_rebuilt_each_attempt() -> None:
     awaited: list[int] = []
     calls = 0
 
-    def factory():
+    def factory(_options):
         nonlocal calls
         calls += 1
         attempt = calls
@@ -91,10 +91,10 @@ async def test_the_operation_is_rebuilt_each_attempt() -> None:
 
 async def test_a_resource_exhausted_verdict_is_retried() -> None:
     """The server said "later", not "no" — the connection is still usable and
-    the same ``request_id`` makes the resend idempotent."""
+    the same idempotency key makes the resend idempotent."""
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -115,7 +115,7 @@ async def test_a_terminal_verdict_is_not_retried() -> None:
     retrying it only delays the error the caller has to see."""
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         raise _server_error(ErrorCategory.VALIDATION)
@@ -128,7 +128,7 @@ async def test_a_terminal_verdict_is_not_retried() -> None:
 async def test_attempts_are_capped() -> None:
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         raise ConnectionClosed("dropped")
@@ -141,7 +141,7 @@ async def test_attempts_are_capped() -> None:
 async def test_a_policy_of_one_attempt_disables_retry() -> None:
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         raise ConnectionClosed("dropped")
@@ -157,7 +157,7 @@ async def test_cancellation_stops_the_retry_loop() -> None:
     kept sleeping out its attempts would ignore its own deadline."""
     calls = 0
 
-    async def op() -> str:
+    async def op(_options) -> str:
         nonlocal calls
         calls += 1
         await asyncio.sleep(10)
@@ -192,7 +192,7 @@ async def test_the_wait_does_not_block_the_loop() -> None:
             yields += 1
             await asyncio.sleep(0)
 
-    async def op() -> str:
+    async def op(_options) -> str:
         raise ConnectionClosed("dropped")
 
     spinner = asyncio.create_task(spin())

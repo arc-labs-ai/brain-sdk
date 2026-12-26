@@ -14,6 +14,8 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+mod unique_keys;
+
 /// Failures decoding a CBOR payload.
 #[derive(Debug, thiserror::Error)]
 pub enum CborError {
@@ -28,6 +30,10 @@ pub enum CborError {
     /// floats.
     #[error("vector section is {0} bytes, not a multiple of 4")]
     RaggedVector(usize),
+    /// A map in the payload holds the same key twice. The payload is refused
+    /// whole; no entry is chosen.
+    #[error("duplicate map key in CBOR payload")]
+    DuplicateKey,
 }
 
 /// Serialize a value to a fresh CBOR byte vector.
@@ -48,13 +54,7 @@ pub fn to_cbor_bytes<T: Serialize>(value: &T) -> Vec<u8> {
 /// Decode a CBOR `T`, requiring the whole buffer to be consumed.
 /// Trailing bytes after a complete item mean a malformed frame.
 pub fn from_cbor_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CborError> {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let value: T =
-        ciborium::from_reader(&mut cursor).map_err(|e| CborError::Decode(e.to_string()))?;
-    // `position()` is a u64, but it indexes a `&[u8]` whose length is a usize,
-    // so it cannot exceed `usize::MAX`. `try_from` states that rather than
-    // leaving a silent truncation on 32-bit targets to inspection.
-    let consumed = usize::try_from(cursor.position()).map_err(|_| CborError::TrailingBytes)?;
+    let (value, consumed) = from_cbor_prefix(bytes)?;
     if consumed != bytes.len() {
         return Err(CborError::TrailingBytes);
     }
@@ -64,12 +64,25 @@ pub fn from_cbor_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CborError
 /// Decode a CBOR `T` from the front of `bytes` and report how many bytes
 /// the CBOR section consumed, so the caller can read a trailing raw
 /// section from `bytes[consumed..]`.
+///
+/// A map anywhere inside the item that holds a key twice refuses the whole
+/// payload with [`CborError::DuplicateKey`] (RFC 8949 §5.6 lets a protocol
+/// treat that as an error), whatever type the map decodes into, including
+/// maps under keys `T` ignores. Bytes after the item are not read.
 pub fn from_cbor_prefix<T: DeserializeOwned>(bytes: &[u8]) -> Result<(T, usize), CborError> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let value: T =
-        ciborium::from_reader(&mut cursor).map_err(|e| CborError::Decode(e.to_string()))?;
-    // Same bound as `from_cbor_bytes`: the cursor indexes `bytes`, so its
-    // position fits a usize by construction.
+    let unique_keys::UniqueKeys(value) =
+        ciborium::from_reader(&mut cursor).map_err(|error| match error {
+            ciborium::de::Error::Semantic(_, ref message)
+                if unique_keys::is_duplicate_key(message) =>
+            {
+                CborError::DuplicateKey
+            }
+            other => CborError::Decode(other.to_string()),
+        })?;
+    // `position()` is a u64, but it indexes a `&[u8]` whose length is a usize,
+    // so it cannot exceed `usize::MAX`. `try_from` states that rather than
+    // leaving a silent truncation on 32-bit targets to inspection.
     let consumed = usize::try_from(cursor.position()).map_err(|_| CborError::TrailingBytes)?;
     Ok((value, consumed))
 }
@@ -99,6 +112,82 @@ pub fn le_bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>, CborError> {
         .collect())
 }
 
+/// Serde adapter for one `[u8; 16]` wire id: on the native wire a CBOR byte
+/// string of exactly 16 bytes and nothing else, as the server's codec of the
+/// same name reads it; an array of 16 integers is refused. A human-readable
+/// format (the JSON projection) carries the id as the 16-number array it
+/// writes for any byte string. Use via `#[serde(with = "byte_array16")]`.
+pub mod byte_array16 {
+    use serde::de::{Deserializer, SeqAccess, Visitor};
+    use serde::Serializer;
+    use std::fmt;
+
+    /// Write the id as one CBOR byte string.
+    pub fn serialize<S: Serializer>(id: &[u8; 16], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(id)
+    }
+
+    /// Read a 16-byte CBOR byte string; any other length or type is refused.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 16], D::Error> {
+        struct IdVisitor;
+
+        impl Visitor<'_> for IdVisitor {
+            type Value = [u8; 16];
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 16-byte CBOR byte string")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                bytes
+                    .try_into()
+                    .map_err(|_| E::invalid_length(bytes.len(), &self))
+            }
+        }
+
+        /// A human-readable format writes the id as an array of 16 numbers;
+        /// serde's buffered content (an internally tagged enum's fields)
+        /// also reports itself human-readable and keeps a byte string.
+        struct ProjectedIdVisitor;
+
+        impl<'de> Visitor<'de> for ProjectedIdVisitor {
+            type Value = [u8; 16];
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 16-byte string or an array of 16 bytes")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                IdVisitor.visit_bytes(bytes)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut id = [0u8; 16];
+                for (at, byte) in id.iter_mut().enumerate() {
+                    *byte = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(at, &self))?;
+                }
+                if seq.next_element::<u8>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(17, &self));
+                }
+                Ok(id)
+            }
+        }
+
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_any(ProjectedIdVisitor)
+        } else {
+            deserializer.deserialize_any(IdVisitor)
+        }
+    }
+}
+
+/// One wire id read through [`byte_array16`], for the list and optional
+/// adapters below.
+#[derive(serde::Deserialize)]
+struct ByteArray16(#[serde(with = "byte_array16")] [u8; 16]);
+
 /// Serde adapter for `Vec<[u8; 16]>` of UUID-shaped wire ids: each id
 /// encodes as its own CBOR byte string (major type 2) inside an array.
 ///
@@ -122,7 +211,8 @@ pub mod vec_byte_array16 {
         seq.end()
     }
 
-    /// Read a CBOR sequence of 16-byte strings back into fixed-size arrays.
+    /// Read a CBOR sequence of 16-byte byte strings back into fixed-size
+    /// arrays; an element sent as an integer array is refused.
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<[u8; 16]>, D::Error>
     where
         D: Deserializer<'de>,
@@ -145,11 +235,8 @@ pub mod vec_byte_array16 {
                 const PREALLOC_FLOOR: usize = 64;
                 let hint = seq.size_hint().unwrap_or(0).min(PREALLOC_FLOOR);
                 let mut out = Vec::with_capacity(hint);
-                while let Some(b) = seq.next_element::<serde_bytes::ByteBuf>()? {
-                    let arr: [u8; 16] = b.as_ref().try_into().map_err(|_| {
-                        serde::de::Error::invalid_length(b.len(), &"exactly 16 bytes")
-                    })?;
-                    out.push(arr);
+                while let Some(super::ByteArray16(id)) = seq.next_element()? {
+                    out.push(id);
                 }
                 Ok(out)
             }
@@ -220,17 +307,8 @@ pub(crate) mod opt_byte_array16 {
         D: Deserializer<'de>,
     {
         use serde::Deserialize as _;
-        let opt: Option<serde_bytes::ByteBuf> = Option::deserialize(deserializer)?;
-        match opt {
-            None => Ok(None),
-            Some(b) => {
-                let arr: [u8; 16] = b
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| serde::de::Error::invalid_length(b.len(), &"exactly 16 bytes"))?;
-                Ok(Some(arr))
-            }
-        }
+        let id = Option::<super::ByteArray16>::deserialize(deserializer)?;
+        Ok(id.map(|super::ByteArray16(id)| id))
     }
 }
 

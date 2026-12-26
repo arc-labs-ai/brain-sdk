@@ -26,10 +26,14 @@
  *
  * Decoding uses the `cborg` reader, which distinguishes byte strings
  * (Uint8Array) from arrays and decodes 64-bit integers as BigInt; a tag-2
- * decoder folds the bignum case (a u128) back into a BigInt.
+ * decoder folds the bignum case (a u128) back into a BigInt. Every CBOR float
+ * (major type 7, half, single or double) decodes as a `CborFloat`, so an
+ * integer field can refuse a float even when its value is whole, exactly as
+ * the server's `ciborium` decoder does; each wire float is its own object. A
+ * map with a repeated key is refused, keys compared by their CBOR value.
  */
 
-import { decode as cborgDecode } from "cborg";
+import { Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
 
 /** Failures decoding a CBOR payload. */
 export class CborError extends Error {
@@ -64,6 +68,18 @@ export class F64 {
   constructor(public readonly value: number) {}
 }
 
+/**
+ * A decoded CBOR float. Integers decode as `number` or `bigint`; a float keeps
+ * this wrapper so a field's decoder sees which major type the wire carried.
+ * Encoding one writes the shortest float form that holds its value exactly.
+ */
+export class CborFloat {
+  constructor(public readonly value: number) {}
+}
+
+/** A CBOR map whose entries end with a break byte. */
+export class IndefiniteMap extends Map<string, unknown> {}
+
 /** Wrap a number as an f32 CBOR float (0xfa head). */
 export function f32(value: number): F32 {
   return new F32(value);
@@ -78,6 +94,8 @@ export function f64(value: number): F64 {
 const MAJOR_UINT = 0;
 const MAJOR_NEGINT = 1;
 const MAJOR_BYTES = 2;
+const CHUNKED_BYTES = 0x5f;
+const BREAK = 0xff;
 const MAJOR_TEXT = 3;
 const MAJOR_ARRAY = 4;
 const MAJOR_MAP = 5;
@@ -223,7 +241,7 @@ function writeValue(w: Writer, value: unknown): void {
     writeF32(w, value.value);
     return;
   }
-  if (value instanceof F64) {
+  if (value instanceof F64 || value instanceof CborFloat) {
     writeF64(w, value.value);
     return;
   }
@@ -233,13 +251,21 @@ function writeValue(w: Writer, value: unknown): void {
     return;
   }
   if (value instanceof Map) {
-    w.pushHead(MAJOR_MAP, BigInt(value.size));
+    const indefinite = value instanceof IndefiniteMap;
+    if (indefinite) {
+      w.pushByte((MAJOR_MAP << 5) | 31);
+    } else {
+      w.pushHead(MAJOR_MAP, BigInt(value.size));
+    }
     for (const [k, v] of value) {
-      const kb = textEncoder.encode(String(k));
-      w.pushHead(MAJOR_TEXT, BigInt(kb.length));
-      w.pushBytes(kb);
+      if (typeof k === "string" || typeof k === "number" || typeof k === "bigint") {
+        writeValue(w, k);
+      } else {
+        throw new CborError("map keys must be text or integers");
+      }
       writeValue(w, v);
     }
+    if (indefinite) w.pushByte(0xff);
     return;
   }
   // `String(value)` renders every plain object as the literal `[object
@@ -353,61 +379,142 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
   },
 };
 
-// Build a fresh options object (with a fresh tags table) per decode. cborg's
-// tag-decode path binds a control closure to the active tokenizer; reusing one
-// options/tags instance across calls can leak that binding between frames.
-function makeDecodeOptions() {
-  return {
+/**
+ * The cborg tokenizer, with wire float and chunked byte-string handling.
+ *
+ * Each float on the wire decodes to its own `CborFloat`; two equal floats in
+ * different positions are never the same object.
+ */
+class WireTokenizer extends Tokenizer {
+  override next(): Token {
+    if (this.data[this.pos()] === CHUNKED_BYTES) return this.chunkedBytes();
+    const token = super.next();
+    if (Type.equals(token.type, Type.float)) {
+      // cborg builds a fresh token for every float, so it is safe to rewrap.
+      token.value = new CborFloat(token.value as number);
+    }
+    return token;
+  }
+
+  private chunkedBytes(): Token {
+    const start = this.pos();
+    this._pos++;
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (this.data[this.pos()] !== BREAK) {
+      const head = this.data[this.pos()];
+      if (head === undefined || head >> 5 !== MAJOR_BYTES || head === CHUNKED_BYTES) {
+        throw new CborError("invalid chunked byte string");
+      }
+      const chunk = super.next().value as Uint8Array;
+      if (chunk.length > 0) chunks.push(chunk);
+      length += chunk.length;
+    }
+    this._pos++;
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return new Token(Type.bytes, bytes, this.pos() - start);
+  }
+}
+
+// Build a fresh options object (with a fresh tags table and tokenizer) per
+// decode. cborg's tag-decode path binds a control closure to the active
+// tokenizer; reusing one options/tags instance across calls can leak that
+// binding between frames.
+function makeDecodeOptions(bytes: Uint8Array, useMaps: boolean) {
+  const options = {
     allowBigInt: true,
     tags: { ...TAG_DECODERS },
-    // A frame carries exactly one CBOR item; reject duplicate keys the server
-    // never emits.
+    // RFC 8949 §5.6: a map with a repeated key is not valid CBOR, and the
+    // server never emits one.
     rejectDuplicateMapKeys: true,
-    useMaps: false,
+    useMaps,
   };
+  return { ...options, tokenizer: new WireTokenizer(bytes, options) };
 }
 
 /** Decode a single CBOR item, requiring the whole buffer to be consumed. */
-export function fromCbor(bytes: Uint8Array): unknown {
+export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
   let decoded: unknown;
   try {
-    // Decode against a private copy. The input may be a view into a shared
-    // arena (Node's Buffer pool, a socket read buffer), and cborg returns byte
-    // strings as views into whatever buffer it reads; copying severs both ties.
-    decoded = cborgDecode(bytes.slice(), makeDecodeOptions());
+    // Decode against a private plain `Uint8Array` copy. The input may be a
+    // Node `Buffer` view into a shared arena (the Buffer pool, a socket read
+    // buffer), and cborg returns byte strings as views into whatever buffer it
+    // reads; copying severs both ties.
+    const owned = new Uint8Array(bytes);
+    decoded = cborgDecode(owned, makeDecodeOptions(owned, useMaps));
   } catch (err) {
     throw new CborError(`CBOR decode failed: ${describeValue(err)}`, { cause: err });
   }
   // The reader returns byte strings as views into its internal buffers, which
   // it recycles across calls; a retained view can read another frame's bytes
   // later. Copy every byte string out so each decoded value owns its memory.
-  return detachByteStrings(decoded);
+  return finishDecoded(decoded);
 }
 
-/** Recursively replace every `Uint8Array` view with an owned copy. */
-function detachByteStrings(value: unknown): unknown {
+/**
+ * Walk the whole decoded value, map keys and values alike at every depth:
+ * replace every `Uint8Array` view with an owned copy, and refuse a map that
+ * repeats a float key.
+ *
+ * cborg refuses a repeated text or integer key itself. A float key is a
+ * distinct `CborFloat` object, so this compares float keys by value: equal at
+ * any width (half, single or double) is the same key, `-0` and `0` differ and
+ * every NaN is the same, as the Rust SDK compares float keys by their f64
+ * bits. An integer key is a `number` or `bigint`, never a `CborFloat`, so
+ * integer 1 and float 1.0 are different keys. A byte-string, array or map key
+ * is compared by identity, so two equal ones in one map are not refused.
+ */
+function finishDecoded(value: unknown): unknown {
   if (value instanceof Uint8Array) return value.slice();
-  if (Array.isArray(value)) return value.map(detachByteStrings);
+  if (value instanceof CborFloat) return value;
+  if (Array.isArray(value)) return value.map(finishDecoded);
   if (value instanceof Map) {
     const out = new Map<unknown, unknown>();
-    for (const [k, v] of value) out.set(k, detachByteStrings(v));
+    // `Set` compares by SameValueZero, which merges `-0` into `0`.
+    let floatKeys: Set<number> | undefined;
+    let negativeZeroKey = false;
+    for (const [k, v] of value) {
+      if (k instanceof CborFloat) {
+        if (Object.is(k.value, -0)) {
+          if (negativeZeroKey) throw repeatedFloatKey(k);
+          negativeZeroKey = true;
+        } else {
+          floatKeys ??= new Set();
+          if (floatKeys.has(k.value)) throw repeatedFloatKey(k);
+          floatKeys.add(k.value);
+        }
+      }
+      out.set(typeof k === "object" && k !== null ? finishDecoded(k) : k, finishDecoded(v));
+    }
     return out;
   }
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = detachByteStrings(v);
+    for (const [k, v] of Object.entries(value)) out[k] = finishDecoded(v);
     return out;
   }
   return value;
+}
+
+function repeatedFloatKey(key: CborFloat): CborError {
+  return new CborError(`CBOR decode failed: found repeat map key ${key.value}`);
 }
 
 /**
  * Decode a CBOR item from the front of `bytes`, reporting how many bytes it
  * consumed so the caller can read a trailing raw-vector section from the rest.
  */
-export function fromCborPrefix(bytes: Uint8Array): { value: unknown; consumed: number } {
+export function fromCborPrefix(
+  bytes: Uint8Array,
+  useMaps = false,
+): { value: unknown; consumed: number } {
   const consumed = cborItemLength(bytes);
-  const value = fromCbor(bytes.subarray(0, consumed));
+  const value = fromCbor(bytes.subarray(0, consumed), useMaps);
   return { value, consumed };
 }
 
@@ -488,6 +595,17 @@ function cborItemLength(bytes: Uint8Array): number {
         return;
       case MAJOR_BYTES:
       case MAJOR_TEXT: {
+        if (initial === CHUNKED_BYTES) {
+          while (byteAt(pos) !== BREAK) {
+            const head = byteAt(pos);
+            if (head >> 5 !== MAJOR_BYTES || head === CHUNKED_BYTES) {
+              throw new CborError("invalid chunked byte string");
+            }
+            walk();
+          }
+          pos += 1;
+          return;
+        }
         const n = Number(readArg(initial));
         pos += n;
         if (pos > bytes.length) throw new CborError("truncated CBOR string");

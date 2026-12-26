@@ -54,7 +54,6 @@ async function servePing(sock: net.Socket): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -75,6 +74,7 @@ async function servePing(sock: net.Socket): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -84,6 +84,7 @@ async function servePing(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,

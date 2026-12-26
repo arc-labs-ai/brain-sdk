@@ -1,67 +1,144 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 2f718e0f+uncommitted (working tree; protocol src sha256 e0ab4470e4474316)
-date: 2026-11-16
+commit: 7e6e80f738921edfd59c94cb567b967a46565350
+date: 2026-12-26
+crates/brain-protocol/tests/conformance.rs sha256: b54f52125a8bca8ec110bb4c9a51c49d3c79549c69c84b01afa4e6ab31702e85
+crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
+index.json sha256: d5ebb4aa6e96dd1114024c7465b61694639cb6e999636cd5afa553a5e71be434
+artifact inventory sha256: 2ee9f6c6abee989c70f503198c397e060bf1d649f480c230c7fd8638355302d3
 
-req_entity_type_list / resp_entity_type_list added at this commit for the
-new ENTITY_TYPE_LIST opcode (0x0139 / 0x01B9, brain-db 4e8ed12a), copied
-byte-for-byte from the server corpus. The request vector is a single `a0`,
-pinning the empty-CBOR-map encoding of a selector-only request; the
-response carries a declared built-in and a coined tenant type, so the
-`declared` flag is pinned in both states.
+The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
+at the commit above. The inventory lists 523 artifacts across 261 cases.
+Framed HELLO and WELCOME lengths include the frame header.
 
-req_schema_drop / resp_schema_drop added at an earlier commit for the
-SCHEMA_DROP opcode (0x0125 / 0x01A5, brain-db ee71f956), copied
-byte-for-byte from the server corpus.
+Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
+the value that payload decodes to; index.json names every case with its
+opcode, kind and payload length. The manifest pins what the types DECLARE
+and this corpus pins what they ENCODE, which is why both exist: a field
+reordered or a discriminant changed moves bytes the manifest alone would
+pass.
 
-resp_entity_get was re-blessed at 8d5e667a for the ENTITY_GET
-merge-redirect chain (EntityGetResponse.resolved_from, brain-db
-47f7cc88). resp_entity_get_merged is an SDK-curated case beyond the
-server's representative set; resolved_from was added to it in lockstep.
-The remaining cases carry over unchanged from the previous vendor
-(c1269a4, 2026-07-30) and are byte-identical to the server corpus.
+The corpus covers the data plane. The server's admin opcodes
+(0x0170-0x0172 / 0x01F0-0x01F2, the merge-proposal review) have no cases
+here and none upstream, because they are reached over the admin listener
+rather than the connection this SDK opens. The protocol gate excludes the
+whole `Admin` family for the same reason.
 
-resp_subscribe_event_stage added for the populated StageCompleted form:
-stage_kind / stage_outcome / stage_payload set, with the extractor payload
-carrying its yield counts (dropped_count, contradiction_count,
-undeclared_entity_count) and has_active_schema. The existing
-resp_subscribe_event keeps the all-absent form. Copied byte-for-byte from
-the server corpus; index.json re-vendored with it.
+RECALL's shaped answers are pinned in three states, because the shape a
+caller asked for and the shape it got are separate facts. resp_recall
+carries the honoured form; resp_recall_contested carries a cell whose
+claims disagree, with shape_disposition reporting that the requested shape
+was DISPLACED by the contest; resp_recall_empty carries the empty form with
+empty_reason and emptied_by_state naming which claim state emptied it, so a
+cell that exists but holds nothing in force is distinguishable from a cell
+that does not exist. req_recall and req_recall_act_as pin `want`,
+`resolved_cell` and `claims_cursor` on the request side, and
+frame_recall_eos re-pins the stream terminator against the new frame.
 
-req_schema_validate and req_schema_validate_act_as re-vendored for
-SchemaValidateRequest.scope. VALIDATE predicts UPLOAD, so it now takes the
-same SchemaScope selector; the field is always on the wire, which changes
-both fixtures' bytes. The act_as fixture carries scope=Space so the corpus
-pins both encodings of the selector for this verb. Copied byte-for-byte
-from the server corpus; index.json re-vendored with them.
+resp_recall, resp_recall_semantic_unavailable and resp_recall_trace pin a
+hit's `claims` (holder, subject spelling, relation with its class, typed
+value, polarity, modality, kind, event time, currency, and the citing
+memories as a count with the first three listed); resp_recall and
+resp_recall_semantic_unavailable also pin the frame's `sets` (a holder's
+members under the cue's spans, each span with its readings and whether it was
+relaxed; each member with its role, dated occurrences, occurrence total and
+quoted evidence; and the set's total with its truncation). resp_recall_trace
+pins a frame without sets, which omits the key. No case carries `paths` or a trace's `walk`;
+every frame here omits both keys, which a decoder reads as empty and absent.
 
-req_schema_replace / req_schema_drop and their _act_as_grant variants
-re-vendored for the SchemaScope selector those two verbs now carry. A
-narrowing reaches exactly the declarations the named scope made, so the
-scope has to be on the wire; it is always present, which changes all four
-fixtures' bytes. The act_as variants carry scope=Space so each verb pins
-both encodings of the selector. Copied byte-for-byte from the server
-corpus; index.json re-vendored with them.
+The statement conflict verbs are pinned request and response:
+req/resp_statement_resolve_conflict (a survivor id and a reason, answered
+with the count it superseded), req/resp_statement_void (answered with the
+count of valid_to bounds it reverted, which is what makes voiding different
+from retracting), and req/resp_statement_retier (a new hierarchy tier,
+answered with the previous one). All three requests carry a reason_message,
+so the corpus pins the operator's justification as a wire field rather than
+a log line.
 
-The nine llm_credential_* cases (PUT / GET / GET_absent / VERIFY / DELETE,
-request and response) added for the LLM_CREDENTIAL ops brain-db v0.4.1
-ships. A credential request carries key material, so the fixtures pin the
-redacted shapes too: a GET response returns a fingerprint and never a key.
-Copied byte-for-byte from the server corpus at v0.4.1
-(75df00c7dcb11b4915eae53edf6b68f77b59b127); index.json re-vendored with
-them.
+resp_statement_get, resp_statement_list and resp_statement_history re-pin
+StatementView now that it carries `state`; resp_auth_ok and
+resp_auth_ok_act_as re-pin SpacePermissions now that it carries
+`can_resolve`. The relation reads (resp_relation_get, _get_open, _list,
+_list_to, resp_relation_traverse, resp_graph_fetch) pin one RelationIdentity:
+relation id, type, open label with its role and predicate, `symmetric`, and
+`evidence {count, sources}` naming each memory and, when one projected the
+relation, its assertion. Traversal steps carry their walk `direction` and the
+reply its reached `nodes`; graph export nodes carry `type_qname`,
+`entity_kind` and `state`, and fact edges their `statement`.
+resp_memory_related pins `via` as a list and each group's `count_exact`.
+Statement rows carry `subject_caption` and `object_caption` and relation
+rows `from_caption` and `to_caption`, each `{name, kind}`; a relation
+evidence source names its memory by the packed u128 memory id, as ENCODE
+does. resp_entity_resolve pins the outcome, tier, confidence, entity ids and
+audit id.
 
-resp_schema_get re-vendored because SchemaGetResponse no longer carries
-source_blob: the response is 158 bytes where it was 262. resp_memory_inspect
-re-vendored for MemoryInspectResponse's edge_total_count and edges_truncated,
-and resp_memory_inspect_truncated added beside it for the truncated form, so
-the corpus pins both states of the flag: the plain case keeps the complete
-edge list, the new case carries a cut-short list with the true total reported
-and the flag set. resp_error_operator_intervention added for the
-OperatorIntervention error category, which exists to tell a client to stop
-rather than retry a dead disk, so its encoding is worth pinning. Copied
-byte-for-byte from the server corpus; index.json re-vendored with them.
+resp_memory_inspect and resp_memory_inspect_page pin each assertion
+filler's `reference`: the cited span, the composer's label and how the
+referent was decided (a named filler the composer resolved).
 
-Those four cases were copied from an uncommitted brain working tree rather
-than from a commit, so they describe a format no released server speaks yet.
-See ../SOURCE.txt for what that means and re-vendor from a real commit before
-release.
+../SOURCE.txt records the brain-db revision used for the protocol declarations.
+
+req/resp_embed_credential_put, _get, _get_absent and _delete pin the
+embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
+get response is pinned twice: the absent arm encodes `credential` as an
+explicit CBOR null rather than omitting the key, which a client that omits it
+would get wrong.
+
+Every operation payload carries its envelope ahead of the body
+(call options on a request, the receipt on a response), and each such
+case's mirror is `{envelope, body}`. resp_auth_ok and resp_auth_ok_act_as
+re-pin AUTH_OK with `space_name`, the name the key binds its space by (null
+for a key minted by storage id). req/resp_space_state (0x007d / 0x00fd) pin
+both arms of a statistic, exact and unknown, and req/resp_receipt_lookup
+(0x007e / 0x00fe) pin both selectors and the found, in_flight and not_found
+answers.
+
+req_subscribe pins the resume cursor and resp_unsubscribe pins the final cursor.
+
+Write progress reaches subscribers through the lifecycle journal.
+resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
+lifecycle event and the lagged notice a subscriber receives when it falls
+behind the event stream; the lagged notice carries a cursor at last_missed.
+resp_memory_live_lagged_event pins the live_lagged notice a subscriber
+receives when it falls behind the live business feed: event type 35 with the
+journal cursor already reached and the `missed` count, and no memory_id.
+resp_memory_halted_event pins the terminal `halted` lifecycle state with the
+stage and cause of the failure the write reports, and resp_memory_get pins
+the pipeline detail's `halted` beside `settled`.
+The resp_memory_{forgotten,superseded,restored}_event cases pin the native
+journal notices.
+
+req_space_status and resp_space_status pin the settlement status operation
+(0x0060 / 0x00E0), including embedding_pending, processing_lag and
+processing_lag_budget. resp_encode, resp_encode_trace and
+resp_encode_vector_direct pin the acknowledgement's processing_lag; the
+resp_recall cases and frame_recall_eos pin the frame's settled_through_lsn
+and accepted_write_lsn. The four resp_error_lifecycle_* cases pin the typed
+reasons carried by TransactionConflict error responses.
+resp_recall_semantic_unavailable pins a recall answered without the semantic
+lane (`degraded`), and resp_error_vector_space_mismatch pins the
+operator-intervention refusal of an embedding endpoint serving another vector
+space. resp_recall_semantic_partial pins a semantic lane that stopped at its
+deadline share after scoring part of the space, and
+resp_recall_semantic_approximate one whose candidates came from the space's
+approximate index. resp_recall_trace_space_reads pins a traced frame whose
+space reads carry `rows_visited` and the `planned` access path beside what ran:
+an index probe (ResidentHnsw, Covered, an Ann plan with its beam) and an
+exact-bounded scan that stopped at its share (Rescore, Behind), so the frame
+reports SemanticPartial. Each planned access carries its `regime`: the index
+probe was Deepened, the exact-bounded scan Unfiltered.
+resp_recall_slots_partial pins a recall whose subject-slot binding stopped at
+its share before every slot was bound (`degraded` SlotsPartial).
+
+The memory read and lifecycle operations are pinned request and response:
+memory_get, memory_history, memory_related, memory_similar,
+memory_supersede (which takes a source_context), memory_restore,
+memory_reextract and session_get.
+
+req/resp_session_list, _space_list, _entity_type_list and _extractor_list pin
+a keyset page: the request's required `limit` and opaque `cursor` (empty for
+the first page), the response's `next_cursor` (empty at the end).
+req/resp_memory_speakers pin MEMORY_SPEAKERS (0x002e / 0x00ae), one page of a
+space's speaker names with the same cursor contract.
+
+The inventory digest uses lexicographically ordered lines of `sha256  filename`
+(two spaces and a newline) for every .bin, .json and index.json artifact.

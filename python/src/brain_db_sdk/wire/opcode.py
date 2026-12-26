@@ -3,7 +3,7 @@
 High byte is the namespace (0x00 substrate / connection / admin, 0x01
 typed-graph). Within a namespace the low byte's high bit selects
 direction: < 0x80 server-bound request, >= 0x80 client-bound response.
-Covers the handshake, keepalive, the v1 cognitive verbs, subscriptions,
+Covers the handshake, keepalive, the cognitive verbs, subscriptions,
 transactions, capability introspection, ERROR, and the full typed-graph
 op surface (schema, entity, statement, relation, and query families).
 """
@@ -42,7 +42,7 @@ class Opcode(IntEnum):
     CANCEL_STREAM = 0x0050
     CANCEL_STREAM_ACK = 0x00D0
 
-    # v1 cognitive verbs.
+    # cognitive verbs.
     ENCODE_REQ = 0x0020
     ENCODE_RESP = 0x00A0
     RECALL_REQ = 0x0021
@@ -61,8 +61,18 @@ class Opcode(IntEnum):
     MEMORY_LIST_RESP = 0x00A7
     MEMORY_INSPECT_REQ = 0x0028
     MEMORY_INSPECT_RESP = 0x00A8
+    MEMORY_FEEDBACK_REQ = 0x0029
+    MEMORY_FEEDBACK_RESP = 0x00A9
     ENCODE_VECTOR_DIRECT_REQ = 0x002A
     ENCODE_VECTOR_DIRECT_RESP = 0x00AA
+    MEMORY_GET_REQ = 0x002B
+    MEMORY_GET_RESP = 0x00AB
+    SESSION_GET_REQ = 0x002C
+    SESSION_GET_RESP = 0x00AC
+    MEMORY_SIMILAR_REQ = 0x002D
+    MEMORY_SIMILAR_RESP = 0x00AD
+    MEMORY_SPEAKERS_REQ = 0x002E
+    MEMORY_SPEAKERS_RESP = 0x00AE
 
     # Subscriptions (server push).
     SUBSCRIBE_REQ = 0x0030
@@ -73,6 +83,18 @@ class Opcode(IntEnum):
     # Capability introspection.
     GET_CAPABILITIES_REQ = 0x0032
     GET_CAPABILITIES_RESP = 0x00B2
+
+    # Memory lifecycle.
+    MEMORY_HISTORY_REQ = 0x0035
+    MEMORY_HISTORY_RESP = 0x00B5
+    MEMORY_RELATED_REQ = 0x0036
+    MEMORY_RELATED_RESP = 0x00B6
+    MEMORY_SUPERSEDE_REQ = 0x0037
+    MEMORY_SUPERSEDE_RESP = 0x00B7
+    RESTORE_REQ = 0x0038
+    RESTORE_RESP = 0x00B8
+    REEXTRACT_REQ = 0x0039
+    REEXTRACT_RESP = 0x00B9
 
     # Space registry (per-request isolation unit within a namespace).
     SPACE_CREATE_REQ = 0x0070
@@ -102,6 +124,17 @@ class Opcode(IntEnum):
     LLM_CREDENTIAL_VERIFY_REQ = 0x0079
     LLM_CREDENTIAL_VERIFY_RESP = 0x00F9
 
+    # Tenant embedding provider credentials. Separate from the LLM family
+    # above because an embedding key is constrained by the shard it runs on:
+    # a shard's HNSW indexes hold vectors from exactly one model, so the
+    # tenant brings a key and the operator's registry fixes the model.
+    EMBED_CREDENTIAL_PUT_REQ = 0x007A
+    EMBED_CREDENTIAL_PUT_RESP = 0x00FA
+    EMBED_CREDENTIAL_GET_REQ = 0x007B
+    EMBED_CREDENTIAL_GET_RESP = 0x00FB
+    EMBED_CREDENTIAL_DELETE_REQ = 0x007C
+    EMBED_CREDENTIAL_DELETE_RESP = 0x00FC
+
     # Transactions.
     TXN_BEGIN = 0x0040
     TXN_BEGIN_RESP = 0x00C0
@@ -111,6 +144,13 @@ class Opcode(IntEnum):
     TXN_ABORT_RESP = 0x00C2
 
     # Error.
+    SPACE_STATUS_REQ = 0x0060
+    SPACE_STATUS_RESP = 0x00E0
+    SPACE_STATE_REQ = 0x007D
+    SPACE_STATE_RESP = 0x00FD
+    RECEIPT_LOOKUP_REQ = 0x007E
+    RECEIPT_LOOKUP_RESP = 0x00FE
+
     ERROR = 0x00FF
 
     # Typed-graph ops exercised by the corpus.
@@ -168,6 +208,15 @@ class Opcode(IntEnum):
     STATEMENT_RETRACT_RESP = 0x01C4
     STATEMENT_HISTORY_REQ = 0x0145
     STATEMENT_HISTORY_RESP = 0x01C5
+    # The currency-moving operations. Each one changes which claim a cell
+    # reads as current, so all three ride RESOLVE rather than ENCODE, and
+    # each is additionally gated on the highest trust tier in the contest.
+    STATEMENT_RESOLVE_CONFLICT_REQ = 0x0147
+    STATEMENT_RESOLVE_CONFLICT_RESP = 0x01C7
+    STATEMENT_VOID_REQ = 0x0148
+    STATEMENT_VOID_RESP = 0x01C8
+    STATEMENT_RETIER_REQ = 0x0149
+    STATEMENT_RETIER_RESP = 0x01C9
     RELATION_CREATE_REQ = 0x0150
     RELATION_CREATE_RESP = 0x01D0
     RELATION_LIST_FROM_REQ = 0x0154
@@ -195,3 +244,12 @@ class Opcode(IntEnum):
     GRAPH_FETCH_RESP = 0x01E3
     MATERIALIZE_PROCEDURAL_REQ = 0x0164
     MATERIALIZE_PROCEDURAL_RESP = 0x01E4
+    # Operator review queues. Requires can_admin on the connection principal.
+    ADMIN_LIST_MERGE_PROPOSALS_REQ = 0x0170
+    ADMIN_LIST_MERGE_PROPOSALS_RESP = 0x01F0
+    ADMIN_APPROVE_MERGE_REQ = 0x0171
+    ADMIN_APPROVE_MERGE_RESP = 0x01F1
+    ADMIN_REJECT_MERGE_REQ = 0x0172
+    ADMIN_REJECT_MERGE_RESP = 0x01F2
+    ADMIN_LIST_PENDING_CONTRADICTIONS_REQ = 0x0178
+    ADMIN_LIST_PENDING_CONTRADICTIONS_RESP = 0x01F8

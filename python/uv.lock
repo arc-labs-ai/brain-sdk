@@ -13,7 +13,7 @@ wheels = [
 
 [[package]]
 name = "brain-db-sdk"
-version = "0.4.3"
+version = "0.4.5"
 source = { editable = "." }
 dependencies = [
     { name = "cbor2" },
@@ -29,7 +29,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cbor2", specifier = ">=5.9" },
+    { name = "cbor2", specifier = ">=6.1" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.400" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.0" },

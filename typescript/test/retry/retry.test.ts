@@ -2,7 +2,7 @@
  * Retry helper tests: backoff schedule (unit) and an integration round-trip
  * where a server returns a retryable `ResourceExhausted` ERROR once, then
  * succeeds — recovered transparently by `withRetry` wrapping a verb call, with
- * the *same* `requestId` resent both times (idempotent retry).
+ * the *same* `idempotency key` resent both times (idempotent retry).
  */
 
 import { describe, expect, it } from "vitest";
@@ -10,10 +10,10 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { ServerError } from "../../src/errors.js";
+import { isRetryable, ServerError } from "../../src/errors.js";
 import { ForgetBuilder } from "../../src/verbs.js";
 import { backoffMs, NO_RETRY, withRetry, type RetryPolicy } from "../../src/retry.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS, type Frame } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -22,6 +22,7 @@ import {
   type ErrorResponse,
   type ForgetResponse,
   type WelcomePayload,
+  WireErrorCode,
   decodeAuth,
   decodeForget,
   decodeHello,
@@ -36,7 +37,6 @@ async function handshake(chan: FrameChannel): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xee),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -57,6 +57,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -66,6 +67,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -113,7 +115,7 @@ describe("retry policy", () => {
 });
 
 describe("withRetry integration", () => {
-  it("recovers a ResourceExhausted forget and resends the same requestId", async () => {
+  it("recovers a ResourceExhausted forget and resends the same idempotency key", async () => {
     let firstRequestId: Uint8Array | undefined;
     const { server, port } = await startServer(async (sock) => {
       const chan = new FrameChannel(sock);
@@ -121,7 +123,7 @@ describe("withRetry integration", () => {
 
       const first = await chan.read();
       expect(first.opcode).toBe(Opcode.ForgetReq);
-      firstRequestId = decodeForget(first.payload).requestId;
+      firstRequestId = first.options?.idempotencyKey;
       const err: ErrorResponse = {
         code: 0x0073,
         category: ErrorCategoryWire.ResourceExhausted,
@@ -139,12 +141,13 @@ describe("withRetry integration", () => {
       const second = await chan.read();
       expect(second.opcode).toBe(Opcode.ForgetReq);
       const secondReq = decodeForget(second.payload);
-      // Same request_id proves the retry is idempotent.
-      expect([...secondReq.requestId]).toEqual([...firstRequestId]);
+      expect(firstRequestId).toHaveLength(16);
+      expect(second.options?.idempotencyKey).toEqual(firstRequestId);
       const resp: ForgetResponse = {
         memoryId: secondReq.memoryId,
         wasAlreadyForgotten: false,
         edgesRemoved: 1,
+        restoreUntil: 123n,
       };
       await chan.write({
         opcode: Opcode.ForgetResp,
@@ -162,9 +165,10 @@ describe("withRetry integration", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
       const req = new ForgetBuilder(0xbeefn).build();
       const policy: RetryPolicy = { maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 };
-      const resp = await withRetry(() => client.forget(req), policy);
+      const resp = (await withRetry((options) => client.forget(req, options), policy)).value;
       expect(resp.memoryId).toBe(0xbeefn);
       expect(resp.edgesRemoved).toBe(1);
+      expect(resp.restoreUntil).toBe(123n);
       await client.close();
     } finally {
       server.close();
@@ -205,13 +209,66 @@ describe("withRetry integration", () => {
       const policy: RetryPolicy = { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 0 };
       let caught: unknown;
       try {
-        await withRetry(() => client.forget(req), policy);
+        (await withRetry((options) => client.forget(req, options), policy)).value;
       } catch (e) {
         caught = e;
       }
       expect(caught).toBeInstanceOf(ServerError);
       expect((caught as ServerError).category).toBe(ErrorCategoryWire.Unavailable);
       await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not retry a space that failed its repair check, from the first call", async () => {
+    const attempts: number[] = [];
+    const { server, port } = await startServer(async (sock) => {
+      const chan = new FrameChannel(sock);
+      await handshake(chan);
+      for (;;) {
+        let frame: Frame;
+        try {
+          frame = await chan.read();
+        } catch {
+          return;
+        }
+        if (frame.opcode === Opcode.Bye) return;
+        attempts.push(frame.opcode);
+        const err: ErrorResponse = {
+          code: WireErrorCode.UnrecoverableInternal,
+          category: ErrorCategoryWire.OperatorIntervention,
+          message:
+            "this space's storage failed its repair check; every operation in it is refused " +
+            "until an operator restarts its shard; retrying will not help",
+          details: null,
+          retryAfterMs: null,
+        };
+        await chan.write({
+          opcode: Opcode.Error,
+          flags: FLAG_EOS,
+          streamId: frame.streamId,
+          payload: encodeError(err),
+        });
+      }
+    });
+
+    try {
+      const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
+      const req = new ForgetBuilder(1n).build();
+      const policy: RetryPolicy = { maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 };
+      let caught: unknown;
+      try {
+        (await withRetry((options) => client.forget(req, options), policy)).value;
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(ServerError);
+      expect((caught as ServerError).code).toBe(WireErrorCode.UnrecoverableInternal);
+      expect((caught as ServerError).category).toBe(ErrorCategoryWire.OperatorIntervention);
+      expect(isRetryable(caught)).toBe(false);
+      await client.close();
+      expect(attempts).toEqual([Opcode.ForgetReq]);
     } finally {
       server.close();
     }

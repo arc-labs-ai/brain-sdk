@@ -3,9 +3,8 @@ parity with the Rust SDK.
 
 Two layers of coverage:
 
-  * ``test_read_side_types_round_trip`` — encode -> decode equality for every
-    new wire type (these ops have no conformance corpus, so the guarantee is
-    that the Python structs mirror the Rust structs field-for-field).
+  * Round-trip tests cover the wire types and pin engine bytes for both
+    transaction terminal requests.
   * ``test_*_verbs`` — drive the new unary + streamed verbs against an
     in-process mock server over one connection and check the decoded replies.
 """
@@ -14,11 +13,12 @@ from __future__ import annotations
 
 import socket
 import threading
-import uuid
+from pathlib import Path
+
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.transport import read_frame, write_frame
-from brain_db_sdk.wire.cbor import from_cbor, to_cbor
+from brain_db_sdk.wire.cbor import from_cbor, from_cbor_prefix, to_cbor
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -26,6 +26,7 @@ from brain_db_sdk.wire.types import (
     AuthOkPayload,
     AuthPayload,
     Capabilities,
+    EntityCaptionWire,
     EntityGetRequest,
     EntityGetResponse,
     EntityListItem,
@@ -43,6 +44,7 @@ from brain_db_sdk.wire.types import (
     LinkRequest,
     LinkResponse,
     ObservationInput,
+    Permissions,
     PlanBudget,
     PlanRequest,
     PlanResponseFrame,
@@ -53,10 +55,13 @@ from brain_db_sdk.wire.types import (
     ReasonRequest,
     ReasonResponseFrame,
     ReasonStatus,
+    RelationEvidence,
+    RelationIdentity,
     RelationListFromRequest,
     RelationListFromResponseFrame,
     RelationListToRequest,
     RelationListToResponseFrame,
+    RelationSource,
     RelationView,
     ResolutionOutcome,
     SchemaDropRequest,
@@ -88,6 +93,9 @@ from brain_db_sdk.wire.types import (
     TxnCommitResponse,
     UnlinkRequest,
     UnlinkResponse,
+    ValidityFilterAny,
+    ValidityFilterAsOf,
+    ValidityFilterWindow,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -102,14 +110,11 @@ TXN_ID = b"\x44" * 16
 SERVER_AGENT_ID = b"\x22" * 16
 
 
-def _rid() -> bytes:
-    return uuid.uuid4().bytes
-
-
 def _entity_view() -> EntityView:
     return EntityView(
         entity_id=ENTITY_ID,
         entity_type_id=1,
+        kind="person",
         canonical_name="Ada Lovelace",
         normalized_name="ada lovelace",
         aliases=["Ada"],
@@ -131,6 +136,9 @@ def _statement_view() -> StatementView:
         subject_pending_audit_id=b"\x00" * 16,
         predicate="born_in",
         object=StatementObject("Value", StatementValue("Integer", 1815)),
+        subject_caption=EntityCaptionWire("Ada Lovelace", "person"),
+        object_caption=EntityCaptionWire(),
+        polarity="negative",
         confidence=0.5,
         evidence=EvidenceRef.inline([]),
         extractor_id=0,
@@ -153,13 +161,21 @@ def _statement_view() -> StatementView:
 
 def _relation_view() -> RelationView:
     return RelationView(
-        relation_id=RELATION_ID,
+        identity=RelationIdentity(
+            RELATION_ID,
+            "collaborated_with",
+            symmetric=True,
+            evidence=RelationEvidence(1, [RelationSource((1 << 127) | 0x44)]),
+        ),
         chain_root=RELATION_ID,
-        relation_type="collaborated_with",
+        polarity="positive",
+        modality="actual",
+        recurrence="single",
         from_entity=ENTITY_ID,
         to_entity=b"\x55" * 16,
+        from_caption=EntityCaptionWire("Ada Lovelace", "person"),
+        to_caption=EntityCaptionWire("Charles Babbage", None),
         properties_blob=[],
-        evidence=EvidenceRef.inline([]),
         extractor_id=0,
         extracted_at_unix_nanos=1,
         confidence=0.5,
@@ -170,13 +186,34 @@ def _relation_view() -> RelationView:
         supersedes=b"\x00" * 16,
         tombstoned=False,
         tombstoned_at_unix_nanos=0,
-        flags=1,
     )
 
 
 def _round_trip(value, cls) -> None:
     back = cls.from_map(from_cbor(to_cbor(value.to_map())))
     assert back == value, f"{cls.__name__} round-trip mismatch: {back} != {value}"
+
+
+def test_read_side_types_round_trip_terminal_bodies() -> None:
+    corpus = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
+    engine_body = bytes.fromhex(
+        "a26674786e5f69645031313131313131313131313131313131"
+        "666163745f6173a4696e616d6573706163656f646565705f74786e5f6576656e7473"
+        "657370616365666c6564676572677375626a656374666b6565706572656772616e740f"
+    )
+    selector = ActAs("deep_txn_events", "ledger", grant=Permissions.STANDARD_SPACE, subject="keeper")
+
+    for verb, request in (("commit", TxnCommitRequest), ("abort", TxnAbortRequest)):
+        payload = (corpus / f"req_txn_{verb}.bin").read_bytes()
+        _, envelope_size = from_cbor_prefix(payload)
+        omitted_body = payload[envelope_size:]
+        omitted = request(bytes([0x88]) * 16)
+        assert encode_payload(omitted) == omitted_body
+        assert decode_payload(request, omitted_body) == omitted
+
+        selected = request(bytes([0x31]) * 16, act_as=selector)
+        assert encode_payload(selected) == engine_body
+        assert decode_payload(request, engine_body) == selected
 
 
 def test_read_side_types_round_trip() -> None:
@@ -186,9 +223,9 @@ def test_read_side_types_round_trip() -> None:
         GetCapabilitiesResponse(Capabilities(True, False, True, False, ["people"], 384)),
         GetCapabilitiesResponse,
     )
-    _round_trip(LinkRequest(1, 2, 3, 0.5, _rid(), None), LinkRequest)
+    _round_trip(LinkRequest(1, 2, 3, 0.5, None), LinkRequest)
     _round_trip(LinkResponse(1, 2, 3, 0.5, 9, True), LinkResponse)
-    _round_trip(UnlinkRequest(1, 2, 3, _rid(), TXN_ID), UnlinkRequest)
+    _round_trip(UnlinkRequest(1, 2, 3, TXN_ID), UnlinkRequest)
     _round_trip(UnlinkResponse(1, 2, 3, False), UnlinkResponse)
     _round_trip(TxnBeginRequest(TXN_ID, 30), TxnBeginRequest)
     _round_trip(TxnBeginResponse(TXN_ID, 30, 99), TxnBeginResponse)
@@ -200,10 +237,10 @@ def test_read_side_types_round_trip() -> None:
     # Entity get/list.
     _round_trip(EntityGetRequest(ENTITY_ID), EntityGetRequest)
     _round_trip(
-        EntityGetResponse(_entity_view(), [bytes([7] * 16), bytes([8] * 16)]),
+        EntityGetResponse(_entity_view(), [bytes([7] * 16), bytes([8] * 16)], [bytes([9] * 16)]),
         EntityGetResponse,
     )
-    _round_trip(EntityListRequest(1, "Ad", 0, False, False, 100, []), EntityListRequest)
+    _round_trip(EntityListRequest(1, "Ad", "person", 0, False, False, 100, []), EntityListRequest)
     _round_trip(
         EntityListResponseFrame([EntityListItem(_entity_view())], [9], 1, True),
         EntityListResponseFrame,
@@ -211,11 +248,13 @@ def test_read_side_types_round_trip() -> None:
 
     # Entity resolve.
     _round_trip(
-        EntityResolveRequest("Ada Lovelace", "she joined in 2020", 1, True, _rid()),
+        EntityResolveRequest("Ada Lovelace", "she joined in 2020", 1, True),
         EntityResolveRequest,
     )
     _round_trip(
-        EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16),
+        EntityResolveResponse(
+            ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
+        ),
         EntityResolveResponse,
     )
     _round_trip(
@@ -244,7 +283,7 @@ def test_read_side_types_round_trip() -> None:
 
     # Relation list-from / list-to.
     _round_trip(
-        RelationListFromRequest(ENTITY_ID, "", 0, 0, False, False, 50, []),
+        RelationListFromRequest(ENTITY_ID, "", "", ValidityFilterAny(), False, False, 50, []),
         RelationListFromRequest,
     )
     _round_trip(
@@ -252,7 +291,16 @@ def test_read_side_types_round_trip() -> None:
         RelationListFromResponseFrame,
     )
     _round_trip(
-        RelationListToRequest(ENTITY_ID, "collaborated_with", 0, 0, False, False, 50, []),
+        RelationListToRequest(
+            ENTITY_ID,
+            "collaborated_with",
+            "mentor",
+            ValidityFilterWindow(from_unix_nanos=1, to_unix_nanos=9),
+            False,
+            False,
+            50,
+            [],
+        ),
         RelationListToRequest,
     )
     _round_trip(
@@ -262,10 +310,10 @@ def test_read_side_types_round_trip() -> None:
 
     # Schema get/list/validate.
     _round_trip(SchemaGetRequest("people", 0), SchemaGetRequest)
-    _round_trip(SchemaGetResponse("people", 2, "entity Person {}", 10, 1), SchemaGetResponse)
+    _round_trip(SchemaGetResponse("people", 2, "entity Person {}", 10), SchemaGetResponse)
     _round_trip(SchemaListRequest("people", 0, []), SchemaListRequest)
     _round_trip(
-        SchemaListResponseFrame("people", [SchemaListItem(1, 5, 2, True)], 1, [], True),
+        SchemaListResponseFrame("people", [SchemaListItem(1, 5, True)], 1, [], True),
         SchemaListResponseFrame,
     )
     _round_trip(SchemaValidateRequest("entity Person {}"), SchemaValidateRequest)
@@ -278,7 +326,6 @@ def test_read_side_types_round_trip() -> None:
         budget=PlanBudget(10, 100, 5),
         strategy_hint=PlanStrategy.A_STAR,
         session_filter=[1, 2],
-        request_id=_rid(),
         txn_id=None,
     )
     _round_trip(plan_req, PlanRequest)
@@ -298,7 +345,6 @@ def test_read_side_types_round_trip() -> None:
         session_filter=None,
         max_inferences=10,
         budget_wall_time_ms=1000,
-        request_id=_rid(),
         txn_id=None,
     )
     _round_trip(reason_req, ReasonRequest)
@@ -316,15 +362,15 @@ def test_delegated_schema_and_capability_requests_round_trip() -> None:
     delegated = ActAs("acme", "support-bot:user123", 1 << 4)
     _round_trip(GetCapabilitiesRequest(delegated), GetCapabilitiesRequest)
     _round_trip(
-        SchemaUploadRequest("entity Person {}", False, False, _rid(), delegated),
+        SchemaUploadRequest("entity Person {}", False, delegated),
         SchemaUploadRequest,
     )
     _round_trip(
-        SchemaDropRequest("acme", 0, "Person", True, _rid(), delegated),
+        SchemaDropRequest("acme", 0, "Person", True, delegated),
         SchemaDropRequest,
     )
     _round_trip(
-        SchemaReplaceRequest("entity Person {}", True, _rid(), delegated),
+        SchemaReplaceRequest("entity Person {}", True, delegated),
         SchemaReplaceRequest,
     )
     _round_trip(SchemaGetRequest("acme", 0, delegated), SchemaGetRequest)
@@ -353,7 +399,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> AuthPayload:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -422,7 +467,7 @@ def _serve_read_side(sock: socket.socket) -> None:
         sock,
         Opcode.ENTITY_GET_RESP,
         f.stream_id,
-        encode_payload(EntityGetResponse(_entity_view(), [])),
+        encode_payload(EntityGetResponse(_entity_view(), [], [])),
     )
 
     # ENTITY_RESOLVE (unary).
@@ -433,7 +478,9 @@ def _serve_read_side(sock: socket.socket) -> None:
         Opcode.ENTITY_RESOLVE_RESP,
         f.stream_id,
         encode_payload(
-            EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16)
+            EntityResolveResponse(
+                ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
+            )
         ),
     )
 
@@ -454,7 +501,7 @@ def _serve_read_side(sock: socket.socket) -> None:
         sock,
         Opcode.SCHEMA_GET_RESP,
         f.stream_id,
-        encode_payload(SchemaGetResponse("people", 2, "entity Person {}", 10, 1)),
+        encode_payload(SchemaGetResponse("people", 2, "entity Person {}", 10)),
     )
 
     # SCHEMA_VALIDATE (unary).
@@ -550,7 +597,7 @@ def _serve_read_side(sock: socket.socket) -> None:
         Opcode.SCHEMA_LIST_RESP,
         f.stream_id,
         encode_payload(
-            SchemaListResponseFrame("people", [SchemaListItem(2, 10, 1, True)], 1, [], True)
+            SchemaListResponseFrame("people", [SchemaListItem(2, 10, True)], 1, [], True)
         ),
     )
 
@@ -626,59 +673,62 @@ def test_read_edge_cognitive_txn_verbs() -> None:
     try:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
-        caps = client.capabilities()
+        caps = client.capabilities().value
         assert caps.capabilities.vector_dim == 384
         assert caps.capabilities.schema_namespaces == ["people"]
 
-        link = client.link(LinkRequest(1, 2, 3, 0.5, _rid(), None))
+        link = client.link(LinkRequest(1, 2, 3, 0.5, None)).value
         assert link.created_at_unix_nanos == 7 and not link.already_existed
 
-        unlink = client.unlink(UnlinkRequest(1, 2, 3, _rid(), None))
+        unlink = client.unlink(UnlinkRequest(1, 2, 3, None)).value
         assert unlink.removed
 
-        entity = client.get_entity(EntityGetRequest(ENTITY_ID))
+        entity = client.get_entity(EntityGetRequest(ENTITY_ID)).value
         assert entity.entity.canonical_name == "Ada Lovelace"
 
-        resolved = client.resolve_entity(EntityResolveRequest("Ada Lovelace", "", 1, False, _rid()))
+        resolved = client.resolve_entity(EntityResolveRequest("Ada Lovelace", "", 1, False)).value
         assert resolved.outcome == ResolutionOutcome.RESOLVED
         assert resolved.resolved_entity == ENTITY_ID
 
-        statement = client.get_statement(StatementGetRequest(STATEMENT_ID, True))
+        statement = client.get_statement(StatementGetRequest(STATEMENT_ID, True)).value
         assert statement.statement.predicate == "born_in"
         assert not statement.returned_via_supersession
 
-        schema = client.get_schema(SchemaGetRequest("people", 0))
+        schema = client.get_schema(SchemaGetRequest("people", 0)).value
         assert schema.schema_version == 2
 
-        valid = client.validate_schema(SchemaValidateRequest("entity Person {}"))
+        valid = client.validate_schema(SchemaValidateRequest("entity Person {}")).value
         assert valid.would_be_version == 3
 
-        begun = client.txn_begin(TxnBeginRequest(TXN_ID, 30))
+        begun = client.txn_begin(TxnBeginRequest(TXN_ID, 30)).value
         assert begun.started_at_unix_nanos == 50
-        committed = client.txn_commit(TxnCommitRequest(TXN_ID))
+        committed = client.txn_commit(TxnCommitRequest(TXN_ID)).value
         assert committed.operations_applied == 2
-        aborted = client.txn_abort(TxnAbortRequest(TXN_ID))
+        aborted = client.txn_abort(TxnAbortRequest(TXN_ID)).value
         assert aborted.operations_discarded == 1
 
-        entities = client.list_entities(EntityListRequest(0, "", 0, False, False, 100, []))
+        entities = client.list_entities(
+            EntityListRequest(0, "", "", 0, False, False, 100, [])
+        ).value
         assert len(entities) == 2  # two streamed frames flattened
 
         statements = client.list_statements(
             StatementListRequest(ENTITY_ID, "", 0, 0.0, 0, 0, False, False, 50, [])
-        )
+        ).value
         assert len(statements) == 1 and statements[0].statement_id == STATEMENT_ID
 
         rel_from = client.list_relations_from(
-            RelationListFromRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])
-        )
-        assert len(rel_from) == 1 and rel_from[0].relation_id == RELATION_ID
+            RelationListFromRequest(ENTITY_ID, "", "", ValidityFilterAny(), False, False, 50, [])
+        ).value
+        assert len(rel_from) == 1 and isinstance(rel_from[0], RelationView)
+        assert rel_from[0].identity.relation_id == RELATION_ID
 
         rel_to = client.list_relations_to(
-            RelationListToRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])
-        )
+            RelationListToRequest(ENTITY_ID, "", "", ValidityFilterAsOf(5), False, False, 50, [])
+        ).value
         assert len(rel_to) == 1
 
-        schemas = client.list_schemas(SchemaListRequest("people", 0, []))
+        schemas = client.list_schemas(SchemaListRequest("people", 0, [])).value
         assert len(schemas) == 1 and schemas[0].schema_version == 2
 
         steps = client.plan(
@@ -688,15 +738,14 @@ def test_read_edge_cognitive_txn_verbs() -> None:
                 PlanBudget(10, 100, 5),
                 None,
                 None,
-                _rid(),
                 None,
             )
-        )
+        ).value
         assert [s.step_index for s in steps] == [0, 1, 2]  # frames flattened
 
         inferences = client.reason(
-            ReasonRequest(ObservationInput.by_text("why?"), 3, 0.0, None, 10, 1000, _rid(), None)
-        )
+            ReasonRequest(ObservationInput.by_text("why?"), 3, 0.0, None, 10, 1000, None)
+        ).value
         assert len(inferences) == 1 and inferences[0].claim == "c"
 
         client.close()

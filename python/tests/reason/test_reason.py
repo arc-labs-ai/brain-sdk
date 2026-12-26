@@ -1,17 +1,4 @@
-"""Feature: REASON — inference over stored memory (integration, real server).
-
-REASON is a streamed verb; the client flattens the frames. What is asserted is
-the contract a caller depends on: the server accepts every parameter and honors
-the ``max_inferences`` cap.
-
-Deliberately no floor on ``step.confidence``. ``confidence_threshold`` gates
-*traversal* — which premises reasoning will follow — not the *output*, so a
-returned inference can legitimately carry a computed confidence below it.
-Asserting otherwise would be a test that fails for a correct server.
-
-Ported from the Rust suite, which had it while the other two SDKs did not.
-Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
-"""
+"""Live REASON round trips on exact spaces."""
 
 from __future__ import annotations
 
@@ -29,7 +16,6 @@ def _request(observation: ObservationInput) -> ReasonRequest:
         session_filter=None,
         max_inferences=MAX_INFERENCES,
         budget_wall_time_ms=2_000,
-        request_id=None,
         txn_id=None,
         trace=False,
     )
@@ -38,10 +24,9 @@ def _request(observation: ObservationInput) -> ReasonRequest:
 def test_reason_from_a_text_observation_round_trips(it):
     client, _space = it.connect_fresh()
     try:
-        inferences = client.reason(_request(ObservationInput.by_text("the lights are off")))
-        assert len(inferences) <= MAX_INFERENCES, (
-            f"server must honor the max_inferences cap: got {len(inferences)}"
-        )
+        inferences = client.reason(_request(ObservationInput.by_text("the lights are off"))).value
+        assert len(inferences) <= MAX_INFERENCES
+        assert [step.step_index for step in inferences] == list(range(len(inferences)))
     finally:
         client.close()
 
@@ -51,13 +36,10 @@ def test_reason_from_a_memory_observation_round_trips(it):
     try:
         memory_id = client.encode(
             EncodeBuilder("The server room lost power at 3am.").build()
-        ).memory_id
+        ).value.memory_id
 
-        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id)))
-        assert len(inferences) <= MAX_INFERENCES, (
-            f"server must honor the max_inferences cap: got {len(inferences)}"
-        )
-        for i, step in enumerate(inferences):
-            assert step.step_index == i, "inferences must be contiguously indexed"
+        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id))).value
+        assert len(inferences) <= MAX_INFERENCES
+        assert [step.step_index for step in inferences] == list(range(len(inferences)))
     finally:
         client.close()

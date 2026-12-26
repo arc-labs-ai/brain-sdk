@@ -26,6 +26,7 @@
 //! can send its own UNSUBSCRIBE on a fresh stream without borrowing the
 //! connection.
 
+use crate::{Answered, CallOptions, ResponseEnvelope};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,25 +37,27 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::{BrainError, Result};
+use crate::retry::{overload_delay, run_retry, RetryPolicy};
 use crate::transport::{read_frame, write_frame};
 use crate::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+use crate::wire::envelope::can_retry_overload;
 use crate::wire::frame::{Frame, FLAG_EOS, MAX_PAYLOAD_BYTES};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
-    AuthOkPayload, AuthPayload, ByeRequest, ClientPongRequest, ErrorResponse, HelloPayload,
-    ServerPingResponse, SubscribeRequest, SubscriptionEvent, UnsubscribeRequest,
-    UnsubscribeResponse, WelcomePayload,
+    AuthOkPayload, AuthPayload, ByeRequest, ClientPongRequest, ErrorResponse, EventType,
+    HelloPayload, ServerPingResponse, SubscribeRequest, SubscriptionCursor, SubscriptionEvent,
+    SubscriptionJournalEvent, UnsubscribeRequest, UnsubscribeResponse, WelcomePayload,
 };
 
 const HANDSHAKE_STREAM_ID: u32 = 0;
 
 /// What the server told us during the handshake: the negotiated [`WelcomePayload`]
-/// (chosen wire version + server features) and the [`AuthOkPayload`] (the resolved
+/// (connection identifier and server features) and the [`AuthOkPayload`] (the resolved
 /// session — agent id and tenant namespace). Returned by
 /// [`MuxConnection::handshake`] and surfaced to the caller as the initial session.
 #[derive(Clone, Debug)]
 pub struct HandshakeOutcome {
-    /// WELCOME: the negotiated wire version and the server's feature limits.
+    /// WELCOME: the server's feature limits.
     pub welcome: WelcomePayload,
     /// AUTH_OK: the session the credential resolved to — identity, namespace
     /// and permissions.
@@ -80,6 +83,39 @@ struct RouteTable {
 enum CloseReason {
     Transport(String),
     IdleTimeout,
+}
+
+struct RequestRoute<'a> {
+    table: &'a Mutex<RouteTable>,
+    stream_id: u32,
+}
+
+impl Drop for RequestRoute<'_> {
+    fn drop(&mut self) {
+        self.table
+            .lock()
+            .expect("route table mutex poisoned")
+            .routes
+            .remove(&self.stream_id);
+    }
+}
+
+/// Retire the connection if cancellation interrupts a frame write.
+struct IncompleteWrite<'a> {
+    table: &'a Mutex<RouteTable>,
+    reader: &'a JoinHandle<()>,
+    armed: bool,
+}
+
+impl Drop for IncompleteWrite<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut table = self.table.lock().expect("route table mutex poisoned");
+            table.closed = Some(CloseReason::Transport("incomplete frame write".into()));
+            table.routes.clear();
+            self.reader.abort();
+        }
+    }
 }
 
 /// State both the connection and any live [`Subscription`] share: the write
@@ -155,6 +191,15 @@ where
             )));
         }
         let mut w = self.writer.lock().await;
+        if self
+            .table
+            .lock()
+            .expect("route table mutex poisoned")
+            .closed
+            .is_some()
+        {
+            return Err(self.closed_error());
+        }
         write_frame(&mut *w, frame).await
     }
 
@@ -167,14 +212,13 @@ where
     /// wants an unbounded wait sets `request_timeout: None` on the config.
     async fn request_on(
         &self,
-        stream_id: u32,
+        frame: &Frame,
         mut rx: mpsc::UnboundedReceiver<Frame>,
-        opcode: Opcode,
-        payload: Vec<u8>,
         timeout: Option<Duration>,
     ) -> Result<Vec<Frame>> {
-        let frame = Frame::new(opcode.as_u16(), FLAG_EOS, stream_id, payload);
-        if let Err(e) = self.write(&frame).await {
+        let stream_id = frame.stream_id;
+        let opcode = frame.opcode;
+        if let Err(e) = self.write(frame).await {
             self.deregister(stream_id);
             return Err(e);
         }
@@ -195,8 +239,10 @@ where
             match next {
                 Some(frame) if frame.opcode == Opcode::Error as u16 => {
                     self.deregister(stream_id);
-                    let err: ErrorResponse = from_cbor_bytes(&frame.payload)?;
-                    return Err(BrainError::from_server(err));
+                    return Err(decode_server_error(
+                        &frame.payload,
+                        stream_id != 0 && opcode != Opcode::CancelStream.as_u16(),
+                    )?);
                 }
                 Some(frame) => {
                     let is_last = frame.flags & FLAG_EOS != 0;
@@ -232,6 +278,7 @@ where
 pub struct MuxConnection<S> {
     shared: Arc<Shared<S>>,
     reader: JoinHandle<()>,
+    retry: RetryPolicy,
 }
 
 impl<S> MuxConnection<S> {
@@ -288,19 +335,12 @@ where
     ) -> Result<(Self, HandshakeOutcome)> {
         let (mut read_half, mut write_half) = split(stream);
         let mut buf = Vec::new();
-        let offered = hello.supported_versions.clone();
 
         send(&mut write_half, Opcode::Hello, HANDSHAKE_STREAM_ID, &hello).await?;
         let welcome_frame =
             read_handshake_reply(&mut read_half, &mut buf, Opcode::Welcome, request_timeout)
                 .await?;
         let welcome: WelcomePayload = from_cbor_bytes(&welcome_frame.payload)?;
-        if !offered.contains(&welcome.chosen_version) {
-            return Err(BrainError::VersionMismatch {
-                chosen: welcome.chosen_version,
-                supported: offered,
-            });
-        }
 
         send(&mut write_half, Opcode::Auth, HANDSHAKE_STREAM_ID, &auth).await?;
         let auth_ok_frame =
@@ -339,8 +379,19 @@ where
             },
         });
 
-        let conn = Self { shared, reader };
+        let conn = Self {
+            shared,
+            reader,
+            retry: RetryPolicy::default(),
+        };
         Ok((conn, HandshakeOutcome { welcome, auth_ok }))
+    }
+
+    /// Set the retry policy for overload refusals on this connection.
+    #[must_use]
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
     }
 
     /// Send one request and collect its response frames up to and including the
@@ -362,11 +413,33 @@ where
         payload: Vec<u8>,
         timeout: Option<Duration>,
     ) -> Result<Vec<Frame>> {
-        let stream_id = self.shared.alloc_stream_id();
-        let rx = self.shared.register(stream_id)?;
-        self.shared
-            .request_on(stream_id, rx, opcode, payload, timeout)
-            .await
+        run_retry(
+            Frame::new(opcode.as_u16(), FLAG_EOS, 0, payload),
+            self.retry.max_total_wait,
+            |mut frame| async move {
+                frame.stream_id = self.shared.alloc_stream_id();
+                let result = match self.shared.register(frame.stream_id) {
+                    Ok(rx) => self.shared.request_on(&frame, rx, timeout).await,
+                    Err(err) => Err(err),
+                };
+                (frame, result)
+            },
+            |frame, attempt, err, remaining| {
+                if !err.is_overloaded()
+                    || attempt >= self.retry.max_attempts
+                    || opcode == Opcode::CancelStream
+                    || (attempt == 1 && !can_retry_overload(opcode, &frame.payload))
+                {
+                    return None;
+                }
+                let floor = err
+                    .retry_after()
+                    .or_else(|| self.retry.backoff(attempt, None))
+                    .unwrap_or_default();
+                overload_delay(floor, remaining)
+            },
+        )
+        .await
     }
 
     /// Send a CONNECTION-LEVEL request and collect its response frames.
@@ -388,7 +461,11 @@ where
     ) -> Result<Vec<Frame>> {
         let rx = self.shared.register(HANDSHAKE_STREAM_ID)?;
         self.shared
-            .request_on(HANDSHAKE_STREAM_ID, rx, opcode, payload, None)
+            .request_on(
+                &Frame::new(opcode.as_u16(), FLAG_EOS, HANDSHAKE_STREAM_ID, payload),
+                rx,
+                None,
+            )
             .await
     }
 
@@ -415,31 +492,106 @@ where
         Ok(frames.remove(0))
     }
 
+    /// Poll status once. The request budget includes write contention and the response.
+    pub async fn request_status_once(
+        &self,
+        payload: Vec<u8>,
+        remaining: Duration,
+    ) -> Result<Frame> {
+        if payload.len() > self.shared.max_payload_size {
+            return Err(BrainError::Protocol(
+                "SPACE_STATUS exceeds negotiated payload limit".into(),
+            ));
+        }
+        let timeout = self
+            .shared
+            .request_timeout
+            .map_or(remaining, |limit| limit.min(remaining));
+        tokio::time::timeout(timeout, async {
+            let stream_id = self.shared.alloc_stream_id();
+            let mut rx = self.shared.register(stream_id)?;
+            let _route = RequestRoute {
+                table: &self.shared.table,
+                stream_id,
+            };
+            let request = Frame::new(
+                Opcode::SpaceStatusReq.as_u16(),
+                FLAG_EOS,
+                stream_id,
+                payload,
+            );
+            {
+                let mut writer = self.shared.writer.lock().await;
+                if self.is_closed() {
+                    return Err(self.shared.closed_error());
+                }
+                let mut write = IncompleteWrite {
+                    table: &self.shared.table,
+                    reader: &self.reader,
+                    armed: true,
+                };
+                write_frame(&mut *writer, &request).await?;
+                write.armed = false;
+            }
+            let frame = rx.recv().await.ok_or_else(|| self.shared.closed_error())?;
+            if frame.flags & FLAG_EOS == 0 {
+                return Err(BrainError::Protocol(
+                    "expected terminal SPACE_STATUS response".into(),
+                ));
+            }
+            if frame.opcode == Opcode::Error.as_u16() {
+                return Err(decode_server_error(&frame.payload, true)?);
+            }
+            Ok(frame)
+        })
+        .await
+        .map_err(|_| BrainError::Timeout(timeout))?
+    }
+
     /// Open a long-lived subscription. Allocates a stream id, registers its
     /// route, sends the SUBSCRIBE frame, and returns a [`Subscription`] the
     /// caller drains with [`Subscription::next`]. Unlike [`Self::request`],
     /// this does **not** collect to EOS — the server pushes events until the
     /// client unsubscribes.
-    pub async fn subscribe(&self, request: &SubscribeRequest) -> Result<Subscription<S>> {
+    pub async fn subscribe(
+        &self,
+        request: &SubscribeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Subscription<S>>> {
+        let payload = options.encode(Opcode::SubscribeReq, to_cbor_bytes(request))?;
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
-        let frame = Frame::new(
-            Opcode::SubscribeReq.as_u16(),
-            FLAG_EOS,
-            stream_id,
-            to_cbor_bytes(request),
-        );
-        if let Err(e) = self.shared.write(&frame).await {
-            self.shared.deregister(stream_id);
-            return Err(e);
-        }
-        Ok(Subscription {
+        let frame = Frame::new(Opcode::SubscribeReq.as_u16(), FLAG_EOS, stream_id, payload);
+        let mut subscription = Subscription {
             shared: Arc::clone(&self.shared),
             stream_id,
             rx,
             ended: false,
-            last_lsn: None,
-        })
+            last_cursor: request.from_cursor,
+        };
+        self.shared.write(&frame).await?;
+        let opening = match self.shared.request_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, subscription.rx.recv())
+                .await
+                .map_err(|_| BrainError::Timeout(timeout))?,
+            None => subscription.rx.recv().await,
+        }
+        .ok_or_else(|| self.shared.closed_error())?;
+        if opening.opcode == Opcode::Error.as_u16() {
+            return Err(decode_server_error(&opening.payload, true)?);
+        }
+        if opening.opcode != Opcode::SubscribeEvent.as_u16() || opening.flags & FLAG_EOS != 0 {
+            return Err(BrainError::Protocol(
+                "expected SUBSCRIBE_EVENT opening frame".into(),
+            ));
+        }
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&opening.payload)?;
+        if !body.is_empty() {
+            return Err(BrainError::Protocol(
+                "unexpected subscription opening payload".into(),
+            ));
+        }
+        Ok(envelope.answer(subscription))
     }
 
     /// Send BYE to end the session cleanly.
@@ -496,9 +648,7 @@ pub struct Subscription<S> {
     /// Set once an EOS frame has been observed: the next `next()` returns
     /// `None` without touching the (already-removed) channel.
     ended: bool,
-    /// LSN of the most recent event handed to the caller: the cursor to resume
-    /// a severed feed from, as `SubscribeRequest::from_lsn`.
-    last_lsn: Option<u64>,
+    last_cursor: Option<SubscriptionCursor>,
 }
 
 impl<S> std::fmt::Debug for Subscription<S> {
@@ -507,7 +657,7 @@ impl<S> std::fmt::Debug for Subscription<S> {
         f.debug_struct("Subscription")
             .field("stream_id", &self.stream_id)
             .field("ended", &self.ended)
-            .field("last_lsn", &self.last_lsn)
+            .field("last_cursor", &self.last_cursor)
             .finish_non_exhaustive()
     }
 }
@@ -523,12 +673,11 @@ where
         self.stream_id
     }
 
-    /// LSN of the last event this subscription delivered, or `None` before the
-    /// first one. Pass it as `SubscribeRequest::from_lsn` to resume a feed that
-    /// was cut mid-stream without re-reading what the caller already saw.
+    /// The last journal cursor delivered, or the supplied resume cursor before
+    /// the first journal event. Pass it as `SubscribeRequest::from_cursor`.
     #[must_use]
-    pub fn last_lsn(&self) -> Option<u64> {
-        self.last_lsn
+    pub fn last_cursor(&self) -> Option<SubscriptionCursor> {
+        self.last_cursor
     }
 
     /// Await the next subscription event. Returns `Some(Ok(event))` for each
@@ -556,6 +705,12 @@ where
                 Err(e) => Err(e.into()),
             });
         }
+        if frame.opcode != Opcode::SubscribeEvent.as_u16() {
+            return Some(Err(BrainError::Protocol(format!(
+                "expected SUBSCRIBE_EVENT, got {:#06x}",
+                frame.opcode
+            ))));
+        }
         if frame.flags & FLAG_EOS != 0 {
             // Last frame on the stream. The reader has already removed the
             // route; mark ended so the next call short-circuits to `None`.
@@ -567,7 +722,43 @@ where
         }
         match from_cbor_bytes::<SubscriptionEvent>(&frame.payload) {
             Ok(event) => {
-                self.last_lsn = Some(event.lsn);
+                match (event.event_type, event.journal.as_deref()) {
+                    (EventType::Lifecycle, Some(SubscriptionJournalEvent::Lifecycle(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Superseded, Some(SubscriptionJournalEvent::Superseded(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Forgotten, Some(SubscriptionJournalEvent::Forgotten(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Restored, Some(SubscriptionJournalEvent::Restored(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Lagged, Some(SubscriptionJournalEvent::Lagged(body)))
+                        if body.first_missed <= body.last_missed
+                            && body.last_missed == body.cursor.position =>
+                    {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Lagged, Some(SubscriptionJournalEvent::LiveLagged(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (
+                        EventType::Lifecycle
+                        | EventType::Lagged
+                        | EventType::Superseded
+                        | EventType::Forgotten
+                        | EventType::Restored,
+                        _,
+                    )
+                    | (_, Some(_)) => {
+                        return Some(Err(BrainError::Protocol(
+                            "invalid SUBSCRIBE_EVENT journal payload".into(),
+                        )));
+                    }
+                    (_, None) => {}
+                }
                 Some(Ok(event))
             }
             Err(e) => Some(Err(e.into())),
@@ -575,21 +766,32 @@ where
     }
 
     /// Tear the subscription down cleanly: send UNSUBSCRIBE on a fresh stream
-    /// and await its UNSUBSCRIBE_RESP. The server then EOS-closes the event
-    /// stream, which a subsequent [`Self::next`] observes as `None`.
-    pub async fn unsubscribe(&self) -> Result<UnsubscribeResponse> {
+    /// and await its UNSUBSCRIBE_RESP. A subsequent [`Self::next`] returns
+    /// `None` after successful teardown.
+    pub async fn unsubscribe(
+        &mut self,
+        options: &CallOptions,
+    ) -> Result<Answered<UnsubscribeResponse>> {
         let req = UnsubscribeRequest {
             target_stream_id: self.stream_id,
         };
+        let payload = options.encode(Opcode::UnsubscribeReq, to_cbor_bytes(&req))?;
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
+        let _route = RequestRoute {
+            table: &self.shared.table,
+            stream_id,
+        };
         let mut frames = self
             .shared
             .request_on(
-                stream_id,
+                &Frame::new(
+                    Opcode::UnsubscribeReq.as_u16(),
+                    FLAG_EOS,
+                    stream_id,
+                    payload,
+                ),
                 rx,
-                Opcode::UnsubscribeReq,
-                to_cbor_bytes(&req),
                 None,
             )
             .await?;
@@ -607,7 +809,28 @@ where
                 frame.opcode
             )));
         }
-        Ok(from_cbor_bytes(&frame.payload)?)
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&frame.payload)?;
+        let response: UnsubscribeResponse = from_cbor_bytes(body)?;
+        if response.target_stream_id != self.stream_id {
+            return Err(BrainError::Protocol(
+                "UNSUBSCRIBE_RESP names another stream".into(),
+            ));
+        }
+        self.ended = true;
+        self.shared.deregister(self.stream_id);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(sender);
+        self.rx = receiver;
+        Ok(envelope.answer(response))
+    }
+}
+
+fn decode_server_error(payload: &[u8], enveloped: bool) -> Result<BrainError> {
+    if enveloped {
+        let (envelope, body) = ResponseEnvelope::decode_prefix(payload)?;
+        Ok(BrainError::from_operation(from_cbor_bytes(body)?, envelope))
+    } else {
+        Ok(BrainError::from_server(from_cbor_bytes(payload)?))
     }
 }
 
@@ -756,4 +979,156 @@ async fn read_handshake_reply<R: AsyncRead + Unpin>(
         )));
     }
     Ok(frame)
+}
+
+#[cfg(test)]
+mod overload_tests {
+    use super::*;
+    use crate::wire::cbor::from_cbor_prefix;
+    use crate::wire::envelope::{Receipt, ReceiptOutcome, ServerRequestId};
+    use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire};
+    use std::collections::BTreeMap;
+    use tokio::io::duplex;
+
+    async fn exercise_overload(
+        keyed: bool,
+        refusals: usize,
+        budget_ms: u64,
+        expected_attempts: usize,
+    ) {
+        let (client, mut peer) = duplex(4096);
+        let (read_half, write_half) = split(client);
+        let table = Arc::new(Mutex::new(RouteTable {
+            routes: HashMap::new(),
+            closed: None,
+        }));
+        let writer = Arc::new(tokio::sync::Mutex::new(write_half));
+        let reader = tokio::spawn(reader_loop(
+            read_half,
+            Vec::new(),
+            Arc::clone(&table),
+            Arc::clone(&writer),
+            None,
+        ));
+        let conn = MuxConnection {
+            shared: Arc::new(Shared {
+                writer,
+                table,
+                next_stream_id: AtomicU32::new(1),
+                request_timeout: Some(Duration::from_secs(2)),
+                max_payload_size: MAX_PAYLOAD_BYTES,
+            }),
+            reader,
+            retry: RetryPolicy {
+                max_total_wait: Duration::from_millis(budget_ms),
+                ..RetryPolicy::new(3, Duration::from_millis(1), Duration::from_millis(2))
+            },
+        };
+        let opcode = Opcode::EncodeReq;
+        let payload = if keyed {
+            CallOptions::default().encode(opcode, vec![0xa0]).unwrap()
+        } else {
+            vec![0xa0, 0xa0]
+        };
+        let serve = async {
+            let mut buffer = Vec::new();
+            let mut first_key = None;
+            let mut last_refusal = None::<tokio::time::Instant>;
+            let mut attempts = 0;
+            while let Ok(request) = read_frame(&mut peer, &mut buffer).await {
+                attempts += 1;
+                if let Some(sent) = last_refusal {
+                    assert!(sent.elapsed() >= Duration::from_millis(20));
+                }
+                let (options, _) = from_cbor_prefix::<CallOptions>(&request.payload).unwrap();
+                if attempts == 1 {
+                    first_key = options.idempotency_key;
+                    assert_eq!(first_key.is_some(), keyed);
+                }
+                assert_eq!(options.idempotency_key, first_key);
+                let refused = attempts <= refusals;
+                let response = if refused {
+                    let id = ServerRequestId(attempts as u128);
+                    let envelope = ResponseEnvelope {
+                        server_request_id: id,
+                        trace_id: None,
+                        receipt: Receipt {
+                            op: opcode.as_u16(),
+                            namespace: None,
+                            space: None,
+                            server_request_id: id,
+                            replayed: false,
+                            stages_us: BTreeMap::new(),
+                            total_us: 0,
+                            memories_read: None,
+                            memories_written: None,
+                            rows_scanned: None,
+                            bytes_read: None,
+                            bytes_written: None,
+                            provider_calls: None,
+                            embed_tokens: None,
+                            cache_hits: None,
+                            cache_misses: None,
+                            provider_usage: Vec::new(),
+                            schema_version: None,
+                            schema_decl: None,
+                            outcome: ReceiptOutcome::Refused { code: 0x0091 },
+                        },
+                    };
+                    let mut payload = to_cbor_bytes(&envelope);
+                    payload.extend(to_cbor_bytes(&ErrorResponse {
+                        code: ErrorCodeWire::Overloaded,
+                        category: ErrorCategoryWire::Unavailable,
+                        message: "busy".into(),
+                        details: None,
+                        retry_after_ms: Some(20),
+                    }));
+                    last_refusal = Some(tokio::time::Instant::now());
+                    Frame::new(Opcode::Error.as_u16(), FLAG_EOS, request.stream_id, payload)
+                } else {
+                    Frame::new(
+                        Opcode::EncodeResp.as_u16(),
+                        FLAG_EOS,
+                        request.stream_id,
+                        vec![],
+                    )
+                };
+                write_frame(&mut peer, &response).await.unwrap();
+            }
+            assert_eq!(attempts, expected_attempts);
+        };
+        let request = async move {
+            let result = conn.request_one(opcode, payload).await;
+            if expected_attempts > refusals {
+                assert_eq!(result.unwrap().opcode, Opcode::EncodeResp.as_u16());
+            } else {
+                assert!(result.unwrap_err().is_overloaded());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serve, request)
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn overload_reuses_the_write_key_and_honors_the_hint() {
+        exercise_overload(true, 1, 100, 2).await;
+    }
+
+    #[tokio::test]
+    async fn overload_returns_the_typed_error_at_the_attempt_limit() {
+        exercise_overload(true, 4, 100, 3).await;
+    }
+
+    #[tokio::test]
+    async fn overload_returns_the_typed_error_at_the_wait_limit() {
+        exercise_overload(true, 4, 30, 2).await;
+    }
+
+    #[tokio::test]
+    async fn overload_does_not_replay_a_keyless_write() {
+        exercise_overload(false, 1, 100, 1).await;
+    }
 }

@@ -14,10 +14,10 @@
 import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { VersionMismatch } from "../../src/errors.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
+import { fromCbor } from "../../src/wire/cbor.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -38,6 +38,8 @@ import {
 
 const MEMORY_ID = 0x0102030405060708090a0b0c0d0e0f10n;
 const SESSION_ID = new Uint8Array(16).fill(0xab);
+/** The name the mock server says the key binds its space by. */
+const SPACE_NAME = "01a26961-64f5-7c00-bb01-0def32cfc36b";
 
 function startServer(
   handler: (sock: net.Socket) => Promise<void>,
@@ -59,11 +61,10 @@ async function serveOne(sock: net.Socket): Promise<void> {
   const helloFrame = await chan.read();
   expect(helloFrame.opcode).toBe(Opcode.Hello);
   const hello = decodeHello(helloFrame.payload);
-  expect(hello.supportedVersions).toContain(1);
+  expect(hello.protocolVersion).toBe(1);
 
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: SESSION_ID,
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -87,6 +88,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
 
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: SPACE_NAME,
     boundShardId: 3,
     permissions: {
       canEncode: true,
@@ -96,6 +98,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "acme",
     serverTimeUnixNanos: 1_700_000_000_000_000_000n,
@@ -109,6 +112,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
 
   const encFrame = await chan.read();
   expect(encFrame.opcode).toBe(Opcode.EncodeReq);
+  expect(fromCbor(encFrame.payload)).not.toHaveProperty("source_context");
   const enc = decodeEncode(encFrame.payload);
 
   const resp: EncodeResponse = {
@@ -120,11 +124,12 @@ async function serveOne(sock: net.Socket): Promise<void> {
     spaceId: SERVER_AGENT_ID,
     sessionId: enc.sessionId,
     kind: MemoryKindWire.Semantic,
-    createdAtUnixNanos: 1_700_000_000_000_000_001n,
+    ingestedAt: 1_700_000_000_000_000_001n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16).fill(0x22),
-    pendingStages: [StageKind.AutoEdge, StageKind.Extractor],
+    pendingStages: [StageKind.Embedding, StageKind.AutoEdge, StageKind.Extractor],
     hasActiveSchema: true,
+    processingLag: 7n,
   };
   await chan.write({
     opcode: Opcode.EncodeResp,
@@ -142,9 +147,7 @@ function sampleEncodeRequest(): EncodeRequest {
   return {
     text: "the user prefers dark mode",
     sessionId: 9n,
-    requestId: newId(),
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
     wait: WaitMode.Ack,
   };
@@ -157,9 +160,9 @@ describe("connection / handshake", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
       const s = client.connection;
-      expect(s.chosenVersion).toBe(1);
       expect(s.serverId).toBe("mock-brain");
       expect(s.boundShardId).toBe(3);
+      expect(s.spaceName).toBe(SPACE_NAME);
       expect([...s.connectionId]).toEqual([...SESSION_ID]);
       expect(s.permissions.canEncode).toBe(true);
       expect(s.permissions.canAdmin).toBe(false);
@@ -172,53 +175,19 @@ describe("connection / handshake", () => {
       expect(s.namespace).toBe("acme");
 
       const req = sampleEncodeRequest();
-      const resp = await client.encode(req);
+      const resp = (await client.encode(req)).value;
       expect(resp.memoryId).toBe(MEMORY_ID);
       expect(resp.lsn).toBe(42n);
       expect(resp.sessionId).toBe(req.sessionId);
       expect([...resp.spaceId]).toEqual([...client.spaceId]);
-      expect(resp.pendingStages).toEqual([StageKind.AutoEdge, StageKind.Extractor]);
+      expect(resp.pendingStages).toEqual([
+        StageKind.Embedding,
+        StageKind.AutoEdge,
+        StageKind.Extractor,
+      ]);
+      expect(resp.processingLag).toBe(7n);
 
       await client.close();
-    } finally {
-      server.close();
-    }
-  });
-
-  it("rejects a server that chooses an unoffered version", async () => {
-    const { server, port } = await startServer(async (sock) => {
-      const chan = new FrameChannel(sock);
-      const helloFrame = await chan.read();
-      const hello = decodeHello(helloFrame.payload);
-      const welcome: WelcomePayload = {
-        serverId: "mock-brain",
-        chosenVersion: 99, // never offered by the client
-        connectionId: new Uint8Array(16),
-        capabilities: hello.capabilities,
-        serverFeatures: {
-          maxPayloadSize: 0,
-          maxConcurrentStreams: 0,
-          idleTimeoutSeconds: 0,
-          authMethods: [],
-        },
-      };
-      await chan.write({
-        opcode: Opcode.Welcome,
-        flags: FLAG_EOS,
-        streamId: 0,
-        payload: encodeWelcome(welcome),
-      });
-    });
-
-    try {
-      let caught: unknown;
-      try {
-        await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
-      } catch (err) {
-        caught = err;
-      }
-      expect(caught).toBeInstanceOf(VersionMismatch);
-      expect((caught as VersionMismatch).chosen).toBe(99);
     } finally {
       server.close();
     }

@@ -39,12 +39,14 @@ METRICS_PORT="${BRAIN_SDK_IT_METRICS_PORT:-19091}"
 ADMIN_PORT="${BRAIN_SDK_IT_ADMIN_PORT:-19092}"
 ADMIN_SECRET="${BRAIN_SDK_IT_ADMIN_SECRET:-sdk-it-admin-secret}"
 NAMESPACE="${BRAIN_SDK_IT_NAMESPACE:-sdk-it}"
-# The server refuses to boot without a WORKING provider key: write-time HyPE
-# and extraction are always-on, and the boot preflight sends a 1-token
+# The server refuses to boot without a WORKING provider key: extraction is
+# always-on, and the boot preflight sends a 1-token
 # completion, failing the start on a rejected key. An empty key is rejected
 # earlier still, at config validation — so there is no placeholder path and no
 # "disabled" mode. Export BRAIN__LLM__API_KEY before `up`.
 LLM_KEY="${BRAIN__LLM__API_KEY:-}"
+# The embedding endpoint requires a working key for the boot preflight.
+EMBED_KEY="${BRAIN_EMBED_OPENAI_KEY:-}"
 
 print_env() {
   echo "export BRAIN_SDK_IT_DATA=127.0.0.1:${DATA_PORT}"
@@ -65,12 +67,22 @@ and an empty key fails config validation earlier still.
 MSG
     return 2
   fi
+  if [ -z "$EMBED_KEY" ]; then
+    cat >&2 <<'MSG'
+BRAIN_EMBED_OPENAI_KEY is unset and the server will refuse to start without it.
+The embedding endpoint requires a working key for the boot preflight.
+
+    export BRAIN_EMBED_OPENAI_KEY=<embedding-provider-key>
+    scripts/it-server.sh up
+MSG
+    return 2
+  fi
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" \
     --security-opt seccomp=unconfined --ulimit memlock=-1 \
     -p "${DATA_PORT}:8080" -p "${METRICS_PORT}:9091" -p "${ADMIN_PORT}:9092" \
     -v "${MODELS_VOLUME}:/models:ro" \
-    -e BRAIN_EMBED_MODEL_DIR=/models/bge-small-en-v1.5 \
+    -e BRAIN_EMBED_OPENAI_KEY="${EMBED_KEY}" \
     -e BRAIN_RERANK_MODEL_DIR=/models/bge-reranker-base \
     -e BRAIN__EXTRACTORS__CLASSIFIER__MODEL_PATH=/models/gliner-small-v2.1 \
     -e BRAIN__SERVER__ADMIN_ADDR=0.0.0.0:9092 \

@@ -1,5 +1,5 @@
 //! Enumeration, inspection, and schema-admin verbs against an in-process mock
-//! server: SCHEMA_DROP (unary), EXTRACTOR_LIST (unary), MEMORY_LIST (streamed),
+//! server: SCHEMA_DROP (unary), EXTRACTOR_LIST (unary), MEMORY_LIST (unary),
 //! MEMORY_INSPECT (unary), and GRAPH_FETCH (streamed).
 //!
 //! These ops have a wire type, a `BrainClient` method, and a conformance corpus
@@ -8,6 +8,9 @@
 //! client, and SCHEMA_DROP / EXTRACTOR_LIST only through byte-level goldens.
 //! This drives each through the real `BrainClient` codec and asserts the decoded
 //! reply.
+
+#[path = "../common/operation.rs"]
+pub mod operation;
 
 use tokio::net::{TcpListener, TcpStream};
 
@@ -18,10 +21,11 @@ use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeStageArtifact, EncodeStageGraph, EncodeStageKeywordField,
     EncodeStageRecord, ExtractorListItem, ExtractorListRequest, ExtractorListResponseFrame,
-    GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode, HelloPayload,
-    MemoryInspectRequest, MemoryInspectResponse, MemoryListDirWire, MemoryListItem,
-    MemoryListRequest, MemoryListResponseFrame, MemoryListSortWire, MemoryListTimeAxisWire,
-    PingRequest, PongResponse, SchemaDropRequest, SchemaDropResponse, SchemaScope, ServerFeatures,
+    GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode, HelloPayload, Known,
+    MemoryInspectRequest, MemoryInspectResponse, MemoryInspectSection, MemoryLifecycleWire,
+    MemoryListDirWire, MemoryListItem, MemoryListRequest, MemoryListResponseFrame,
+    MemoryListSortWire, MemoryListTotalWire, MemoryPipelineWire, MemoryRowCounts, PingRequest,
+    PongResponse, SchemaDropRequest, SchemaDropResponse, SchemaScope, ServerFeatures,
     SpacePermissions, WelcomePayload, WireMemoryId,
 };
 use brain_db_sdk::{Auth, BrainClient};
@@ -44,7 +48,6 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -60,9 +63,11 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -85,13 +90,13 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema drop 1");
     assert_eq!(f.opcode, Opcode::SchemaDropReq as u16);
-    let req: SchemaDropRequest = from_cbor_bytes(&f.payload).expect("decode drop 1");
+    let req: SchemaDropRequest = operation::request_body(&f);
     assert_eq!(req.namespace, "people");
     assert_eq!(req.target_name, "born_in");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaDropResp,
-        f.stream_id,
         &SchemaDropResponse {
             namespace: "people".to_string(),
             schema_version: 3,
@@ -110,11 +115,11 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema drop 2");
     assert_eq!(f.opcode, Opcode::SchemaDropReq as u16);
-    let req: SchemaDropRequest = from_cbor_bytes(&f.payload).expect("decode drop 2");
-    write_one(
+    let req: SchemaDropRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaDropResp,
-        f.stream_id,
         &SchemaDropResponse {
             namespace: "people".to_string(),
             schema_version: 0,
@@ -132,11 +137,13 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("extractor list");
     assert_eq!(f.opcode, Opcode::ExtractorListReq as u16);
-    let _req: ExtractorListRequest = from_cbor_bytes(&f.payload).expect("decode extractor list");
-    write_one(
+    let req: ExtractorListRequest = operation::request_body(&f);
+    assert_eq!(req.limit, 2);
+    assert_eq!(req.cursor, b"brain:class".to_vec());
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::ExtractorListResp,
-        f.stream_id,
         &ExtractorListResponseFrame {
             items: vec![
                 ExtractorListItem {
@@ -156,43 +163,70 @@ async fn serve(mut sock: TcpStream) {
                     created_at_unix_nanos: 20,
                 },
             ],
-            total: 2,
-            is_final: true,
+            next_cursor: b"brain:pattern".to_vec(),
         },
     )
     .await;
 
-    // MEMORY_LIST (streamed): a single final frame with one item.
+    // MEMORY_LIST (unary): a page with one item.
     let f = read_frame(&mut sock, &mut buf).await.expect("memory list");
     assert_eq!(f.opcode, Opcode::MemoryListReq as u16);
-    let req: MemoryListRequest = from_cbor_bytes(&f.payload).expect("decode memory list");
+    let req: MemoryListRequest = operation::request_body(&f);
     assert_eq!(req.limit, 50);
     assert_eq!(req.dir, MemoryListDirWire::Desc);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::MemoryListResp,
-        f.stream_id,
         &MemoryListResponseFrame {
             items: vec![MemoryListItem {
                 memory_id: MEMORY_ID,
                 space_id: SERVER_AGENT,
                 session_id: 0,
+                session_ordinal: None,
+                speaker: None,
                 text: "the kettle is on".to_string(),
                 kind: 0,
-                state: 0,
-                created_at_unix_nanos: 100,
-                occurred_at_unix_nanos: 0,
-                last_accessed_at_unix_nanos: 100,
-                salience: 0.5,
-                access_count: 1,
-                source_request_id: REQUEST_ID,
-                statement_count: 1,
-                entity_count: 1,
-                relation_count: 0,
+                lifecycle: MemoryLifecycleWire::Current,
+                ingested_at: 100,
+                created_at: None,
+                salience_now: 0.5,
+                salience_initial: 0.5,
+                counts: Known::Exact {
+                    value: MemoryRowCounts {
+                        statements: 1,
+                        entities: 1,
+                        people: 1,
+                        relations: 0,
+                        links_in: 0,
+                        links_out: 0,
+                    },
+                },
+                pipeline: MemoryPipelineWire::Settled,
+                source: None,
             }],
-            next_cursor: Vec::new(),
-            cumulative_count: 1,
-            is_final: true,
+            next_cursor: vec![17],
+            total: MemoryListTotalWire::Exact { value: 1 },
+            scanned_through: None,
+        },
+    )
+    .await;
+
+    let f = read_frame(&mut sock, &mut buf)
+        .await
+        .expect("next memory page");
+    assert_eq!(f.opcode, Opcode::MemoryListReq as u16);
+    let req: MemoryListRequest = operation::request_body(&f);
+    assert_eq!(req.cursor, [17]);
+    operation::write_reply(
+        &mut sock,
+        &f,
+        Opcode::MemoryListResp,
+        &MemoryListResponseFrame {
+            items: Vec::new(),
+            next_cursor: vec![42],
+            total: MemoryListTotalWire::Unknown,
+            scanned_through: Some(80),
         },
     )
     .await;
@@ -202,12 +236,13 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("memory inspect");
     assert_eq!(f.opcode, Opcode::MemoryInspectReq as u16);
-    let req: MemoryInspectRequest = from_cbor_bytes(&f.payload).expect("decode inspect");
+    let req: MemoryInspectRequest = operation::request_body(&f);
     assert_eq!(req.memory_id, MEMORY_ID);
-    write_one(
+    assert!(!req.trace);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::MemoryInspectResp,
-        f.stream_id,
         &MemoryInspectResponse {
             memory_id: MEMORY_ID,
             text: "the kettle is on".to_string(),
@@ -216,8 +251,8 @@ async fn serve(mut sock: TcpStream) {
                     memory_id: MEMORY_ID,
                     kind: 0,
                     salience: 0.5,
-                    created_at_unix_nanos: 100,
-                    occurred_at_unix_nanos: 0,
+                    ingested_at: 100,
+                    created_at: None,
                     vector_dim: 384,
                     text_len: 16,
                     lsn: 9,
@@ -229,15 +264,22 @@ async fn serve(mut sock: TcpStream) {
                 graph: Some(EncodeStageGraph::default()),
                 ..Default::default()
             },
-            // No LINK-asserted edges in this fixture; the field is
-            // still carried so the golden pins its presence.
-            edges: Vec::new(),
-            // A complete view of an empty set: nothing was cut, so the
-            // count equals `edges.len()` and the flag is false. These two
-            // are what let a caller tell "no edges" apart from "edges, but
-            // more than this verb will return" — `edges` alone cannot.
-            edge_total_count: Some(0),
-            edges_truncated: false,
+            links: MemoryInspectSection {
+                rows: Vec::new(),
+                total: Some(0),
+                truncated: false,
+            },
+            statements: None,
+            entities: None,
+            relations: None,
+            questions: None,
+            keywords: None,
+            indexing: None,
+            exchange: None,
+            pending: Vec::new(),
+            source_context: None,
+            assertion_inspect: None,
+            diagnostics: None,
         },
     )
     .await;
@@ -245,24 +287,31 @@ async fn serve(mut sock: TcpStream) {
     // GRAPH_FETCH (streamed): a single final frame with one node + one edge.
     let f = read_frame(&mut sock, &mut buf).await.expect("graph fetch");
     assert_eq!(f.opcode, Opcode::GraphFetchReq as u16);
-    let req: GraphFetchRequest = from_cbor_bytes(&f.payload).expect("decode graph fetch");
+    let req: GraphFetchRequest = operation::request_body(&f);
     assert_eq!(req.limit, 100);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::GraphFetchResp,
-        f.stream_id,
         &GraphFetchResponseFrame {
             nodes: vec![GraphNode {
                 id: ENTITY_ID,
-                kind: 0,
+                kind: brain_db_sdk::wire::types::GraphNodeKindWire::Entity,
                 label: "Ada".to_string(),
-                type_qname: "brain:Person".to_string(),
+                type_qname: None,
+                entity_kind: Some("person".to_string()),
+                state: None,
             }],
             edges: vec![GraphEdge {
                 from_id: ENTITY_ID,
                 to_id: NODE_ID,
-                kind: 3,
+                kind: brain_db_sdk::wire::types::GraphEdgeKindWire::Mentions,
                 label: String::new(),
+                statement: None,
+                relation: None,
+                polarity: None,
+                modality: None,
+                recurrence: None,
             }],
             next_cursor: Vec::new(),
             is_final: true,
@@ -296,13 +345,15 @@ fn memory_list_request() -> MemoryListRequest {
         limit: 50,
         cursor: Vec::new(),
         kinds: Vec::new(),
-        include_tombstoned: false,
-        time_axis: MemoryListTimeAxisWire::Created,
-        from_unix_nanos: 0,
-        to_unix_nanos: 0,
-        salience_min: 0.0,
-        salience_max: 1.0,
-        text_contains: String::new(),
+        q: None,
+        state: brain_db_sdk::wire::types::MemoryListStateWire::default(),
+        pipeline: None,
+        speaker: None,
+        entity: None,
+        session: None,
+        ids: Vec::new(),
+        ingested_from: None,
+        ingested_to: None,
         act_as: None,
     }
 }
@@ -323,92 +374,146 @@ async fn reads_and_admin_verbs_over_connection() {
     // SCHEMA_DROP — a real removal, then a lenient re-drop no-op. Both response
     // shapes (dropped flag + schema_version) must decode.
     let dropped = client
-        .drop_schema(&SchemaDropRequest {
-            namespace: "people".to_string(),
-            target_kind: 0,
-            target_name: "born_in".to_string(),
-            force: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A drop narrows exactly the scope it names: at the base it
-            // leaves every space's overlay standing.
-            scope: SchemaScope::Namespace,
-        })
+        .drop_schema(
+            &SchemaDropRequest {
+                namespace: "people".to_string(),
+                target_kind: 0,
+                target_name: "born_in".to_string(),
+                force: true,
+                act_as: None,
+                // A drop narrows exactly the scope it names: at the base it
+                // leaves every space's overlay standing.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("drop_schema (first)");
-    assert!(dropped.dropped);
-    assert_eq!(dropped.schema_version, 3);
+    assert!(dropped.value.dropped);
+    assert_eq!(dropped.value.schema_version, 3);
 
     let redropped = client
-        .drop_schema(&SchemaDropRequest {
-            namespace: "people".to_string(),
-            target_kind: 0,
-            target_name: "born_in".to_string(),
-            force: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A drop narrows exactly the scope it names: at the base it
-            // leaves every space's overlay standing.
-            scope: SchemaScope::Namespace,
-        })
+        .drop_schema(
+            &SchemaDropRequest {
+                namespace: "people".to_string(),
+                target_kind: 0,
+                target_name: "born_in".to_string(),
+                force: true,
+                act_as: None,
+                // A drop narrows exactly the scope it names: at the base it
+                // leaves every space's overlay standing.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("drop_schema (second)");
     assert!(
-        !redropped.dropped,
+        !redropped.value.dropped,
         "a re-drop of an already-gone type is a no-op, not a removal"
     );
-    assert_eq!(redropped.schema_version, 0);
+    assert_eq!(redropped.value.schema_version, 0);
 
-    // EXTRACTOR_LIST — read-only introspection over the always-on extractors.
+    // EXTRACTOR_LIST — one page of the always-on extractors, resumed from a
+    // cursor.
+    let mut extractor_page = ExtractorListRequest::new(2);
+    extractor_page.cursor = b"brain:class".to_vec();
     let extractors = client
-        .extractor_list(&ExtractorListRequest { act_as: None })
+        .extractor_list(&extractor_page, &brain_db_sdk::CallOptions::default())
         .await
         .expect("extractor_list");
-    assert_eq!(extractors.total, 2);
-    assert_eq!(extractors.items.len(), 2);
-    assert_eq!(extractors.items[0].name, "pattern");
-    assert_eq!(extractors.items[1].kind, 1);
+    assert_eq!(extractors.value.next_cursor, b"brain:pattern".to_vec());
+    assert_eq!(extractors.value.items.len(), 2);
+    assert_eq!(extractors.value.items[0].name, "pattern");
+    assert_eq!(extractors.value.items[1].kind, 1);
 
-    // MEMORY_LIST — flattened enumeration of the caller's memories.
+    // MEMORY_LIST — scoped page of the caller's memories.
     let memories = client
-        .memory_list(&memory_list_request())
+        .memory_list(
+            &memory_list_request(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("memory_list");
-    assert_eq!(memories.len(), 1);
-    assert_eq!(memories[0].memory_id, MEMORY_ID);
-    assert_eq!(memories[0].text, "the kettle is on");
+    assert_eq!(memories.value.items.len(), 1);
+    assert_eq!(memories.value.items[0].memory_id, MEMORY_ID);
+    assert_eq!(memories.value.items[0].text, "the kettle is on");
+    assert!(matches!(
+        memories.value.items[0].counts,
+        Known::Exact {
+            value: MemoryRowCounts { people: 1, .. }
+        }
+    ));
+
+    let mut request = memory_list_request();
+    request.cursor = memories.value.next_cursor;
+    let partial = client
+        .memory_list(&request, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("next memory page");
+    assert_eq!(partial.value.items, []);
+    assert_eq!(partial.value.next_cursor, [42]);
+    assert_eq!(partial.value.scanned_through, Some(80));
+    assert_eq!(memories.value.items[0].ingested_at, 100);
+    assert!(memories.value.items[0].created_at.is_none());
 
     // MEMORY_INSPECT — the durable per-memory write-artifact bundle.
     let inspected = client
-        .memory_inspect(&MemoryInspectRequest {
-            memory_id: MEMORY_ID,
-            act_as: None,
-        })
+        .memory_inspect(
+            &MemoryInspectRequest {
+                memory_id: MEMORY_ID,
+                section_limit: None,
+                as_of: None,
+                include: Vec::new(),
+                act_as: None,
+                trace: false,
+                limit: None,
+                cursors: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("memory_inspect");
-    assert_eq!(inspected.memory_id, MEMORY_ID);
-    let record = inspected.artifact.record.expect("record");
+    assert_eq!(inspected.value.memory_id, MEMORY_ID);
+    assert!(inspected.value.source_context.is_none());
+    assert!(inspected.value.assertion_inspect.is_none());
+    let record = inspected.value.artifact.record.expect("record");
     assert_eq!(record.vector_dim, 384);
     assert_eq!(record.lsn, 9);
-    assert_eq!(inspected.artifact.keyword_fields[0].terms, ["kettle"]);
+    assert_eq!(record.ingested_at, 100);
+    assert!(record.created_at.is_none());
+    assert_eq!(inspected.value.artifact.keyword_fields[0].terms, ["kettle"]);
 
     // GRAPH_FETCH — flattened typed-graph export (nodes + edges).
     let (nodes, edges) = client
-        .graph_fetch(&GraphFetchRequest {
-            limit: 100,
-            cursor: Vec::new(),
-            include_statements: false,
-            include_memories: true,
-            include_memory_edges: false,
-            include_tombstoned: false,
-            act_as: None,
-        })
+        .graph_fetch(
+            &GraphFetchRequest {
+                limit: 100,
+                cursor: Vec::new(),
+                include_statements: false,
+                include_memories: true,
+                include_memory_edges: false,
+                include_tombstoned: false,
+                validity: brain_db_sdk::wire::types::ValidityFilterWire::Any,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
-        .expect("graph_fetch");
+        .expect("graph_fetch")
+        .value;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].id, ENTITY_ID);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].from_id, ENTITY_ID);
+    assert!(edges[0].polarity.is_none());
+    assert!(edges[0].modality.is_none());
 
     // PING — client-initiated liveness probe; the PONG echoes our timestamp.
     let pong = client.ping(Some(123_456_789)).await.expect("ping");
@@ -417,4 +522,139 @@ async fn reads_and_admin_verbs_over_connection() {
 
     client.close().await.expect("bye");
     server.await.expect("server task");
+}
+
+async fn inspect_pages(repeat: bool, assertions: bool) -> brain_db_sdk::Result<Vec<u32>> {
+    use brain_db_sdk::wire::types::{
+        AdmitReceiptView, AssertionInspectView, ComposeReceiptView, DetectReceiptView,
+        InspectCollection, InspectCollectionKey, InspectCursor, InspectPage, InspectReceiptView,
+    };
+
+    let mut fixture =
+        include_bytes!("../../../conformance/corpus/resp_memory_inspect_page.bin").as_slice();
+    fixture = brain_db_sdk::ResponseEnvelope::decode_prefix(fixture)
+        .unwrap()
+        .1;
+    let prototype: MemoryInspectResponse = from_cbor_bytes(fixture).unwrap();
+    let prototype_row = prototype.assertion_inspect.unwrap().assertions.rows()[0].clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        handshake(&mut sock, &mut buf).await;
+        for ordinal in 0_u8..if repeat { 2 } else { 3 } {
+            let frame = read_frame(&mut sock, &mut buf).await.unwrap();
+            let request: MemoryInspectRequest = operation::request_body(&frame);
+            let key = if assertions {
+                InspectCollectionKey::Assertions
+            } else {
+                InspectCollectionKey::ComposeUsed
+            };
+            assert!(request.trace);
+            assert_eq!(request.limit, Some(1));
+            if ordinal != 0 {
+                let cursors = request.cursors.unwrap();
+                assert_eq!(cursors.len(), 1);
+                assert_eq!(cursors[&key], InspectCursor::new([ordinal; 52]));
+            } else {
+                assert!(request.cursors.is_none());
+            }
+            let next = (ordinal < 2)
+                .then(|| InspectCursor::new([if repeat { 1 } else { ordinal + 1 }; 52]));
+            let mut row = prototype_row.clone();
+            row.assertion_id.ordinal = u32::from(ordinal);
+            let empty_assertions = InspectPage::new(Vec::new(), 0, None).unwrap();
+            let assertion_inspect = if assertions {
+                AssertionInspectView {
+                    assertions: InspectPage::new(vec![row], 3, next).unwrap(),
+                    receipt: None,
+                }
+            } else {
+                AssertionInspectView {
+                    assertions: empty_assertions,
+                    receipt: Some(InspectReceiptView {
+                        schema_generation_id: [1; 32],
+                        detect: DetectReceiptView::NotRun,
+                        compose: ComposeReceiptView::Completed {
+                            used: InspectPage::new(vec![u32::from(ordinal)], 3, next).unwrap(),
+                            unused: InspectPage::new(Vec::new(), 0, None).unwrap(),
+                            outcomes: InspectPage::new(Vec::new(), 0, None).unwrap(),
+                        },
+                        admit: AdmitReceiptView::NotRun,
+                    }),
+                }
+            };
+            operation::write_reply(
+                &mut sock,
+                &frame,
+                Opcode::MemoryInspectResp,
+                &MemoryInspectResponse {
+                    memory_id: MEMORY_ID,
+                    text: "the kettle is on".into(),
+                    artifact: EncodeStageArtifact::default(),
+                    links: MemoryInspectSection {
+                        rows: Vec::new(),
+                        total: Some(0),
+                        truncated: false,
+                    },
+                    statements: None,
+                    entities: None,
+                    relations: None,
+                    questions: None,
+                    keywords: None,
+                    indexing: None,
+                    exchange: None,
+                    pending: Vec::new(),
+                    source_context: None,
+                    assertion_inspect: Some(assertion_inspect),
+                    diagnostics: None,
+                },
+            )
+            .await;
+        }
+    });
+    let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+        .await
+        .unwrap();
+    let request = MemoryInspectRequest {
+        memory_id: MEMORY_ID,
+        section_limit: None,
+        as_of: None,
+        include: Vec::new(),
+        act_as: None,
+        trace: false,
+        limit: Some(1),
+        cursors: None,
+    };
+    let options = brain_db_sdk::CallOptions::default();
+    let result = if assertions {
+        client
+            .memory_inspect_all(&request, InspectCollection::ASSERTIONS, &options)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| row.assertion_id.ordinal)
+                    .collect()
+            })
+    } else {
+        client
+            .memory_inspect_all(&request, InspectCollection::COMPOSE_USED, &options)
+            .await
+    };
+    server.await.unwrap();
+    result
+}
+
+#[tokio::test]
+async fn memory_inspect_reads_every_assertion_and_selected_receipt_row_in_order() {
+    assert_eq!(inspect_pages(false, true).await.unwrap(), [0, 1, 2]);
+    assert_eq!(inspect_pages(false, false).await.unwrap(), [0, 1, 2]);
+}
+
+#[tokio::test]
+async fn memory_inspect_refuses_a_repeated_cursor() {
+    assert!(
+        matches!(inspect_pages(true, true).await, Err(brain_db_sdk::BrainError::Protocol(message)) if message.contains("no progress"))
+    );
 }

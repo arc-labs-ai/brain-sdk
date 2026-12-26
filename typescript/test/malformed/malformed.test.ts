@@ -26,7 +26,8 @@ import {
   decodeFrame,
   encodeFrame,
 } from "../../src/wire/frame.js";
-import { corpusDir } from "../common/_corpus.js";
+import { decodeSubscriptionEvent } from "../../src/wire/types.js";
+import { corpusDir, readBin } from "../common/_corpus.js";
 
 interface Mutation {
   op: "set" | "xor" | "truncate";
@@ -73,7 +74,7 @@ function validFrame(): Uint8Array {
  */
 function recomputeHeaderCrc(buf: Uint8Array): void {
   buf.fill(0, OFF_HEADER_CRC, OFF_HEADER_CRC + 4);
-  // CRC32C over header bytes 0..8 ++ 12..32 — the field itself is excluded.
+  // CRC32C over header bytes 0..7 ++ 11..31 — the field itself is excluded.
   const covered = new Uint8Array(HEADER_LEN - 4);
   covered.set(buf.subarray(0, OFF_HEADER_CRC), 0);
   covered.set(buf.subarray(OFF_HEADER_CRC + 4, HEADER_LEN), OFF_HEADER_CRC);
@@ -158,4 +159,11 @@ describe("malformed CBOR errors rather than crashing", () => {
       }
     });
   }
+});
+
+it("a forgotten event with an unknown mode is rejected", () => {
+  const bytes = readBin("resp_memory_forgotten_event");
+  expect(bytes.slice(-6)).toEqual(Uint8Array.of(0x64, 0x6d, 0x6f, 0x64, 0x65, 0));
+  bytes[bytes.length - 1] = 2;
+  expect(() => decodeSubscriptionEvent(bytes)).toThrow("unknown enum discriminant: 2");
 });

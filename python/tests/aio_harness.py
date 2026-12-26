@@ -1,4 +1,4 @@
-"""A scripted BRN0 server on a real socket, for the offline ``aio`` suites.
+"""A scripted BRNF server on a real socket, for the offline ``aio`` suites.
 
 Needs no server, no network and no environment — unlike the integration
 fixtures in ``conftest.py``, these always run.
@@ -19,6 +19,8 @@ import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Optional
+
+from mock_frames import OperationFrames
 
 from brain_db_sdk.aio.transport import read_frame as aio_read_frame
 from brain_db_sdk.aio.transport import write_frame as aio_write_frame
@@ -58,12 +60,17 @@ class MockSession:
         self._reader = reader
         self._writer = writer
         self._buf = bytearray()
+        self.frames = OperationFrames()
         self.hello: Optional[HelloPayload] = None
         self.auth: Optional[AuthPayload] = None
 
-    async def read(self) -> Frame:
+    async def read(self, *, raw: bool = False) -> Frame:
         """Read one whole frame the client sent."""
-        return await aio_read_frame(self._reader, self._buf)
+        frame = await aio_read_frame(self._reader, self._buf)
+        request = self.frames.request(frame, raw=raw)
+        if frame.opcode == Opcode.SUBSCRIBE_REQ:
+            await self.write(Opcode.SUBSCRIBE_EVENT, frame.stream_id, flags=0)
+        return request
 
     async def write(
         self,
@@ -75,7 +82,9 @@ class MockSession:
         """Write one frame back."""
         await aio_write_frame(
             self._writer,
-            Frame(opcode=int(opcode), flags=flags, stream_id=stream_id, payload=payload),
+            self.frames.response(
+                Frame(opcode=int(opcode), flags=flags, stream_id=stream_id, payload=payload)
+            ),
         )
 
     async def write_raw(self, data: bytes) -> None:
@@ -109,7 +118,6 @@ class MockSession:
 
     async def handshake(
         self,
-        chosen_version: int = 1,
         max_payload_size: int = MOCK_MAX_PAYLOAD,
         namespace: str = "",
     ) -> None:
@@ -122,7 +130,6 @@ class MockSession:
             encode_payload(
                 WelcomePayload(
                     server_id="mock-brain",
-                    chosen_version=chosen_version,
                     connection_id=MOCK_CONNECTION_ID,
                     capabilities=self.hello.capabilities,
                     server_features=ServerFeatures(
@@ -176,7 +183,7 @@ def mock_encode_response(memory_id: int = 1) -> bytes:
             space_id=MOCK_SPACE_ID,
             session_id=0,
             kind=MemoryKind.SEMANTIC,
-            created_at_unix_nanos=1,
+            ingested_at=1,
             edges_out_count=0,
             embedding_model_fp=b"\x00" * 16,
             pending_stages=[],
@@ -186,7 +193,7 @@ def mock_encode_response(memory_id: int = 1) -> bytes:
 
 
 class MockBrain:
-    """A scripted BRN0 server on an ephemeral loopback port.
+    """A scripted BRNF server on an ephemeral loopback port.
 
     Used as an async context manager; ``host`` / ``port`` are the address to
     dial. ``handler`` is run once per accepted connection and owns the whole

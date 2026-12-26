@@ -19,9 +19,9 @@
 import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -63,7 +63,6 @@ async function handshake(chan: FrameChannel): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -84,6 +83,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -93,6 +93,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -175,7 +176,6 @@ async function serveSchemaList(sock: net.Socket): Promise<void> {
         {
           schemaVersion: 1,
           uploadedAtUnixNanos: 100n,
-          validatorVersion: 1,
           hasSourceText: true,
         },
       ],
@@ -194,7 +194,6 @@ async function serveSchemaList(sock: net.Socket): Promise<void> {
         {
           schemaVersion: 2,
           uploadedAtUnixNanos: 200n,
-          validatorVersion: 1,
           hasSourceText: false,
         },
       ],
@@ -215,8 +214,9 @@ async function serveExtractorList(sock: net.Socket): Promise<void> {
 
   const f = await chan.read();
   expect(f.opcode, "EXTRACTOR_LIST opcode").toBe(0x0124);
-  // Empty request body — the registry is server-side state.
-  decodeExtractorList(f.payload);
+  const request = decodeExtractorList(f.payload);
+  expect(request.limit).toBe(2);
+  expect(request.cursor).toEqual(new Uint8Array([7]));
   await chan.write({
     opcode: Opcode.ExtractorListResp,
     flags: FLAG_EOS,
@@ -240,8 +240,7 @@ async function serveExtractorList(sock: net.Socket): Promise<void> {
           createdAtUnixNanos: 20n,
         },
       ],
-      total: 2,
-      isFinal: true,
+      nextCursor: new Uint8Array(),
     }),
   });
 
@@ -276,27 +275,29 @@ describe("schema-drop over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const dropped = await client.dropSchema({
-        namespace: "app",
-        targetKind: 0,
-        targetName: "likes",
-        force: false,
-        scope: SchemaScope.Namespace,
-        requestId: newId(),
-      });
+      const dropped = (
+        await client.dropSchema({
+          namespace: "app",
+          targetKind: 0,
+          targetName: "likes",
+          force: false,
+          scope: SchemaScope.Namespace,
+        })
+      ).value;
       expect(dropped.dropped).toBe(true);
       expect(dropped.schemaVersion, "a real drop bumps the namespace to a new active version").toBe(
         5,
       );
 
-      const reDropped = await client.dropSchema({
-        namespace: "app",
-        targetKind: 0,
-        targetName: "likes",
-        force: false,
-        scope: SchemaScope.Namespace,
-        requestId: newId(),
-      });
+      const reDropped = (
+        await client.dropSchema({
+          namespace: "app",
+          targetKind: 0,
+          targetName: "likes",
+          force: false,
+          scope: SchemaScope.Namespace,
+        })
+      ).value;
       expect(
         reDropped.dropped,
         "re-dropping an already-absent type is a lenient no-op, not an error",
@@ -316,11 +317,13 @@ describe("schema-list over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const versions = await client.listSchemas({
-        namespace: "app",
-        limit: 0,
-        cursor: new Uint8Array(0),
-      });
+      const versions = (
+        await client.listSchemas({
+          namespace: "app",
+          limit: 0,
+          cursor: new Uint8Array(0),
+        })
+      ).value;
       expect(versions.length).toBe(2);
       expect(versions[0]!.schemaVersion).toBe(1);
       expect(versions[0]!.hasSourceText).toBe(true);
@@ -335,14 +338,13 @@ describe("schema-list over a mock server", () => {
 });
 
 describe("extractor-list over a mock server", () => {
-  it("returns the always-on extractor registry", async () => {
+  it("returns a page of the always-on extractor registry", async () => {
     const { server, port } = await startServer(serveExtractorList);
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const resp = await client.extractorList();
-      expect(resp.total).toBe(2);
-      expect(resp.isFinal).toBe(true);
+      const resp = (await client.extractorList({ limit: 2, cursor: new Uint8Array([7]) })).value;
+      expect(resp.nextCursor).toEqual(new Uint8Array());
       expect(resp.items.map((i) => i.name)).toEqual(["pattern", "classifier"]);
       expect(resp.items.map((i) => i.kind)).toEqual([0, 1]);
 
@@ -359,7 +361,7 @@ describe("txn-abort over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const aborted = await client.txnAbort({ txnId: TXN_ID });
+      const aborted = (await client.txnAbort({ txnId: TXN_ID })).value;
       expect([...aborted.txnId]).toEqual([...TXN_ID]);
       expect(
         aborted.operationsDiscarded,

@@ -31,11 +31,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
       # Compares all three SDKs' declared wire types against the vendored
       # server manifest. Runs first and gates nothing else explicitly, but a
       # failure here explains most failures below.
       - name: Check protocol types
-        run: ./tools/check_protocol.sh
+        run: ./tools/check protocol
 
       # The HTTP boundary's equivalent: brain-edge serves the method+path combos
       # and the clients covered 9 of 25, so a whole tier of the product was
@@ -43,11 +44,13 @@ jobs:
       # serves or serves one it does not, and when their fields disagree in
       # either direction.
       - name: Check HTTP contract
-        run: python3 tools/check_http_contract.py
-      - name: Check HTTP contract gate's own tests
-        run: python3 tools/test_check_http_contract.py
+        run: ./tools/check http-contract
       - name: Check API surface parity
-        run: python3 tools/compare_api.py
+        run: ./tools/check api-parity
+      - name: Test Python tooling
+        run: python3 -B -m unittest discover -s tools/tests -t tools
+      - name: Test Rust protocol generator
+        run: cargo test --locked --manifest-path tools/protocol-manifest/Cargo.toml
 
   rust:
     name: Rust SDK
@@ -142,8 +145,13 @@ jobs:
         run: python -m pytest -q
 
   typescript:
-    name: TypeScript SDK
+    name: TypeScript SDK (Node ${{ matrix.node-version }})
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor `engines.node` advertises, the newest release, and one between.
+        node-version: ["20", "22", "24"]
     defaults:
       run:
         working-directory: typescript
@@ -151,7 +159,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: typescript/package-lock.json
       - name: Install
