@@ -2257,6 +2257,7 @@ fn recall_graph_default() -> bool {
 
 /// What one space's semantic read did during RECALL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "RecallTraceSpaceRead")]
 pub struct RecallTraceSpaceRead {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space: [u8; 16],
@@ -2280,6 +2281,75 @@ pub struct RecallTraceSpaceRead {
     /// `strategy`, `coverage` and the counters report it carried out. Absent
     /// when the read was not planned from the space's statistics.
     pub planned: Option<RecallTraceVectorPlan>,
+    /// Measured probe work, present for a disk IVF read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_ivf: Option<RecallTraceDiskIvf>,
+}
+
+impl RecallTraceSpaceRead {
+    fn validate_disk_ivf(&self) -> Result<(), &'static str> {
+        if (self.strategy == RecallTraceReadStrategy::DiskIvf) == self.disk_ivf.is_some() {
+            Ok(())
+        } else {
+            Err("disk_ivf work must accompany exactly the disk IVF read strategy")
+        }
+    }
+}
+
+impl Serialize for RecallTraceSpaceRead {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate_disk_ivf()
+            .map_err(serde::ser::Error::custom)?;
+        RecallTraceSpaceRead::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RecallTraceSpaceRead {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let read = RecallTraceSpaceRead::deserialize(deserializer)?;
+        read.validate_disk_ivf().map_err(serde::de::Error::custom)?;
+        Ok(read)
+    }
+}
+
+/// Work performed by the disk IVF probe before returning its candidates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceDiskIvf {
+    pub planned_lists: u64,
+    /// Lists processed by the probe, including lists served from the cache.
+    pub lists_read: u64,
+    /// Sealed chunks opened successfully during this probe.
+    pub chunks_opened: u64,
+    /// Chunks skipped because their key domain was erased, including cached chunks.
+    pub chunks_erased: u64,
+    /// Codes scored from the published chunks and resident tails.
+    pub codes_scored: u64,
+    /// Full vector rows opened and scored exactly by the probe.
+    pub rows_opened: u64,
+    /// Full vector rows read for reranking, before admission and pruning.
+    pub rows_reranked: u64,
+    /// Requested chunk and vector extents returned by the two I/O rounds.
+    pub bytes_read: u64,
+    /// Decoded chunk cache hits at probe preparation.
+    pub cache_hits: u64,
+    pub cache_temperature: RecallTraceIvfCacheTemperature,
+    pub io_wait_us: u64,
+    /// Worker handoff and wake time for the probe's list and rerank steps.
+    pub hop_us: u64,
+    /// The probe finished its planned rounds and covered the pending backlog.
+    pub complete: bool,
+}
+
+/// The mix of decoded chunk cache lookups for one IVF probe.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallTraceIvfCacheTemperature {
+    Unobserved = 0,
+    Cold = 1,
+    Mixed = 2,
+    Warm = 3,
 }
 
 /// The memory-vector access path a recall planned for one space.
@@ -2288,7 +2358,7 @@ pub struct RecallTraceVectorPlan {
     pub path: RecallTraceVectorPath,
     /// Which rows feed the path and how the read's filter is applied.
     pub regime: RecallTraceVectorRegime,
-    /// The probe beam of an `Ann` path; absent on other paths.
+    /// The probe beam of an `Ann` path; absent on an exact or `Ivf` path.
     pub ef: Option<u32>,
     /// Committed memory rows the plan counted: the counted matches for an
     /// `OverMatches` or `MatchAware` regime, else the space's rows. A
@@ -2377,6 +2447,7 @@ pub enum RecallTraceReadStrategy {
     SharedHnsw = 3,
     /// Repeated reads of this space used different strategies.
     Mixed = 4,
+    DiskIvf = 5,
 }
 
 /// What one retriever lane did during a traced RECALL.

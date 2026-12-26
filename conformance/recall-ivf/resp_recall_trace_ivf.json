@@ -426,13 +426,13 @@
             "frames": 3,
             "rows": 9000
           },
-          "coverage": 1,
-          "strategy": 1,
-          "frames_opened": 1,
-          "rows_visited": 96,
-          "rows_scored": 96,
-          "rows_dropped_dead": 0,
-          "hits": 12,
+          "coverage": 2,
+          "strategy": 5,
+          "frames_opened": null,
+          "rows_visited": 7,
+          "rows_scored": 5,
+          "rows_dropped_dead": 2,
+          "hits": 4,
           "latency_micros": 850,
           "planned": {
             "path": 3,
@@ -442,6 +442,21 @@
             "estimate_micros": 700,
             "share_micros": 2000,
             "index_wanted": false
+          },
+          "disk_ivf": {
+            "planned_lists": 9,
+            "lists_read": 8,
+            "chunks_opened": 6,
+            "chunks_erased": 1,
+            "codes_scored": 57,
+            "rows_opened": 5,
+            "rows_reranked": 7,
+            "bytes_read": 18446744073709551615,
+            "cache_hits": 2,
+            "cache_temperature": 2,
+            "io_wait_us": 9007199254740993,
+            "hop_us": 0,
+            "complete": false
           }
         }
       ],
@@ -598,6 +613,6 @@
     },
     "settled_through_lsn": 0,
     "accepted_write_lsn": 0,
-    "degraded": 3
+    "degraded": 2
   }
 }

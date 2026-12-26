@@ -15,6 +15,7 @@ import {
   encodeRecallResponse,
   RecallDegradedWire,
   RecallTraceCoverage,
+  RecallTraceIvfCacheTemperature,
   RecallTraceReadStrategy,
   type RecallTraceSpaceRead,
   type RecallTraceVectorPlan,
@@ -90,6 +91,15 @@ function rawWithPlan(planned: RecallTraceVectorPlan | null): Raw {
   const frame = decodeRecallResponse(traceCorpus);
   frame.trace!.spaceReads = [spaceRead(planned)];
   return raw(encodeRecallResponse(frame));
+}
+
+function ivfBody(): Uint8Array {
+  const wire = new Uint8Array(
+    readFileSync(
+      new URL("../../../conformance/recall-ivf/resp_recall_trace_ivf.bin", import.meta.url),
+    ),
+  );
+  return decodeResponse(wire).body;
 }
 
 function firstRead(frame: Raw): Raw {
@@ -180,20 +190,68 @@ describe("planned space read", () => {
     expect(decoded.planned).toBeNull();
   });
 
-  it("decodes and re-encodes a disk IVF trace without a probe beam", () => {
-    const wire = new Uint8Array(
-      readFileSync(
-        new URL("../../../conformance/recall-ivf/resp_recall_trace_ivf.bin", import.meta.url),
-      ),
-    );
-    const { body } = decodeResponse(wire);
+  it("decodes and re-encodes disk IVF work and its plan without a probe beam", () => {
+    const body = ivfBody();
     const frame = decodeRecallResponse(body);
     expect(frame.trace?.spaceReads).toHaveLength(1);
-    expect(frame.trace?.spaceReads[0]?.planned).toMatchObject({
-      path: RecallTraceVectorPath.Ivf,
-      ef: null,
+    const read = frame.trace!.spaceReads[0]!;
+    expect(read.planned).toMatchObject({ path: RecallTraceVectorPath.Ivf, ef: null });
+    expect(read.strategy).toBe(RecallTraceReadStrategy.DiskIvf);
+    expect(read.diskIvf).toMatchObject({
+      chunksErased: 1n,
+      cacheTemperature: RecallTraceIvfCacheTemperature.Mixed,
+      bytesRead: (1n << 64n) - 1n,
+      ioWaitUs: (1n << 53n) + 1n,
+      hopUs: 0n,
+      complete: false,
     });
     expect(encodeRecallResponse(frame)).toEqual(body);
+  });
+
+  it("requires disk IVF work exactly when the executed strategy is disk IVF", () => {
+    const missing = raw(ivfBody());
+    delete firstRead(missing).disk_ivf;
+    expect(() => decodeRecallResponse(rewire(missing))).toThrow("disk_ivf work");
+
+    const unexpected = raw(ivfBody());
+    firstRead(unexpected).strategy = 0;
+    expect(() => decodeRecallResponse(rewire(unexpected))).toThrow("disk_ivf work");
+
+    firstRead(missing).strategy = 6;
+    expect(() => decodeRecallResponse(rewire(missing))).toThrow("unknown enum discriminant");
+  });
+
+  it("requires typed disk IVF counters, cache temperature and completion", () => {
+    for (const [field, value, error] of [
+      ["bytes_read", -1n, "unsigned 64-bit"],
+      ["bytes_read", new CborFloat(0.5), "expected an integer"],
+      ["bytes_read", 1n << 64n, "unsigned 64-bit"],
+      ["cache_temperature", 4, "unknown enum discriminant"],
+      ["complete", 1, "expected a boolean"],
+    ] as const) {
+      const frame = raw(ivfBody());
+      (firstRead(frame).disk_ivf as Raw)[field] = value;
+      expect(() => decodeRecallResponse(rewire(frame))).toThrow(error);
+    }
+    const missing = raw(ivfBody());
+    delete (firstRead(missing).disk_ivf as Raw).lists_read;
+    expect(() => decodeRecallResponse(rewire(missing))).toThrow("missing field: lists_read");
+
+    for (const { name, discriminant } of manifest.enums.RecallTraceIvfCacheTemperature!.variants) {
+      const frame = raw(ivfBody());
+      const work = firstRead(frame).disk_ivf as Raw;
+      work.cache_temperature = discriminant;
+      work.complete = true;
+      const bytes = rewire(frame);
+      const decoded = decodeRecallResponse(bytes);
+      expect(RecallTraceIvfCacheTemperature[discriminant]).toBe(name);
+      expect(decoded.trace?.spaceReads[0]?.diskIvf).toMatchObject({
+        cacheTemperature: discriminant,
+        complete: true,
+        chunksErased: 1n,
+      });
+      expect(encodeRecallResponse(decoded)).toEqual(bytes);
+    }
   });
 
   it.each([4, 42, 255])("refuses planned path %s", (path) => {

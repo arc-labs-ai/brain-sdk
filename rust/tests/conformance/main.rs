@@ -796,6 +796,7 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
                 share_micros: Some(4000),
                 index_wanted: true,
             }),
+            disk_ivf: None,
         },
         RecallTraceSpaceRead {
             space: [8; 16],
@@ -809,6 +810,7 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
             hits: 0,
             latency_micros: 80,
             planned: None,
+            disk_ivf: None,
         },
     ]
 }
@@ -2205,6 +2207,7 @@ fn recall_space_read_enum_discriminants_round_trip() {
         (RecallTraceReadStrategy::ResidentHnsw, 2),
         (RecallTraceReadStrategy::SharedHnsw, 3),
         (RecallTraceReadStrategy::Mixed, 4),
+        (RecallTraceReadStrategy::DiskIvf, 5),
     ] {
         assert_eq!(
             from_cbor_bytes::<RecallTraceReadStrategy>(&to_cbor_bytes(&raw)).unwrap(),

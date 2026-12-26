@@ -4248,6 +4248,29 @@
     }
    ]
   },
+  "RecallTraceIvfCacheTemperature": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Unobserved"
+    },
+    {
+     "discriminant": 1,
+     "name": "Cold"
+    },
+    {
+     "discriminant": 2,
+     "name": "Mixed"
+    },
+    {
+     "discriminant": 3,
+     "name": "Warm"
+    }
+   ]
+  },
   "RecallTraceLane": {
    "encoding": "tagged",
    "repr": null,
@@ -4420,6 +4443,10 @@
     {
      "discriminant": 4,
      "name": "Mixed"
+    },
+    {
+     "discriminant": 5,
+     "name": "DiskIvf"
     }
    ]
   },
@@ -12947,6 +12974,76 @@
    ],
    "serde": {}
   },
+  "RecallTraceDiskIvf": {
+   "fields": [
+    {
+     "name": "planned_lists",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "lists_read",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "chunks_opened",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "chunks_erased",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "codes_scored",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "rows_opened",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "rows_reranked",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "bytes_read",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "cache_hits",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "cache_temperature",
+     "serde": {},
+     "type": "RecallTraceIvfCacheTemperature"
+    },
+    {
+     "name": "io_wait_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "hop_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "complete",
+     "serde": {},
+     "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
   "RecallTraceDisposition": {
    "fields": [
     {
@@ -13804,6 +13901,13 @@
      "name": "planned",
      "serde": {},
      "type": "Option<RecallTraceVectorPlan>"
+    },
+    {
+     "name": "disk_ivf",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTraceDiskIvf>"
     }
    ],
    "serde": {}

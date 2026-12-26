@@ -7544,6 +7544,7 @@ export enum RecallTraceReadStrategy {
   SharedHnsw = 3,
   /** Repeated reads of this space used different strategies. */
   Mixed = 4,
+  DiskIvf = 5,
 }
 
 /** The access path a space read's plan chose. Integer discriminant. */
@@ -7604,9 +7605,47 @@ export interface RecallTraceSpaceTip {
   rows: bigint;
 }
 
+/** The mix of decoded chunk cache lookups for one IVF probe. */
+export enum RecallTraceIvfCacheTemperature {
+  Unobserved = 0,
+  Cold = 1,
+  Mixed = 2,
+  Warm = 3,
+}
+
+/** Work performed by the disk IVF probe before returning candidates. */
+export interface RecallTraceDiskIvf {
+  /** Number of lists selected by the plan. */
+  plannedLists: bigint;
+  /** Lists processed, including lists served from cache. */
+  listsRead: bigint;
+  /** Sealed chunks opened successfully. */
+  chunksOpened: bigint;
+  /** Chunks skipped because their key domain was erased. */
+  chunksErased: bigint;
+  /** Codes scored from published chunks and resident tails. */
+  codesScored: bigint;
+  /** Full vector rows opened and scored exactly. */
+  rowsOpened: bigint;
+  /** Full rows read for reranking, before admission and pruning. */
+  rowsReranked: bigint;
+  /** Chunk and vector extent bytes returned by I/O. */
+  bytesRead: bigint;
+  /** Decoded chunk cache hits at probe preparation. */
+  cacheHits: bigint;
+  /** Observed mix of chunk cache hits and misses. */
+  cacheTemperature: RecallTraceIvfCacheTemperature;
+  /** Time waiting for the probe I/O rounds. */
+  ioWaitUs: bigint;
+  /** Worker handoff and wake time for the list and rerank steps. */
+  hopUs: bigint;
+  /** Whether the planned rounds finished and covered the backlog. */
+  complete: boolean;
+}
+
 /** What one space's semantic read did during RECALL. */
 export interface RecallTraceSpaceRead {
-  /** Plain `[u8; 16]` on the engine: a CBOR array, not a byte string. */
+  /** The 16-byte space identifier, encoded as a CBOR byte string. */
   space: Uint8Array;
   /** Published counts when the space read began; null if unavailable. */
   tip: RecallTraceSpaceTip | null;
@@ -7627,6 +7666,8 @@ export interface RecallTraceSpaceRead {
    * `strategy`, `coverage` and the counters report it carried out. Null when
    * the read was not planned from the space's statistics. */
   planned: RecallTraceVectorPlan | null;
+  /** Measured work of an executed disk IVF probe. */
+  diskIvf?: RecallTraceDiskIvf;
 }
 
 /** Terminal status of a retriever lane in a RECALL trace. Integer discriminant. */
@@ -8573,12 +8614,60 @@ function decodeRecallTraceVectorPlan(value: unknown): RecallTraceVectorPlan {
   };
 }
 
-function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
+function encodeRecallTraceDiskIvf(work: RecallTraceDiskIvf): Map<string, unknown> {
   return new Map<string, unknown>([
+    ["planned_lists", asU64(work.plannedLists)],
+    ["lists_read", asU64(work.listsRead)],
+    ["chunks_opened", asU64(work.chunksOpened)],
+    ["chunks_erased", asU64(work.chunksErased)],
+    ["codes_scored", asU64(work.codesScored)],
+    ["rows_opened", asU64(work.rowsOpened)],
+    ["rows_reranked", asU64(work.rowsReranked)],
+    ["bytes_read", asU64(work.bytesRead)],
+    ["cache_hits", asU64(work.cacheHits)],
+    ["cache_temperature", asWireEnum(work.cacheTemperature, RecallTraceIvfCacheTemperature)],
+    ["io_wait_us", asU64(work.ioWaitUs)],
+    ["hop_us", asU64(work.hopUs)],
+    ["complete", asBool(work.complete)],
+  ]);
+}
+
+function decodeRecallTraceDiskIvf(value: unknown): RecallTraceDiskIvf {
+  const work = asMap(value);
+  return {
+    plannedLists: asU64(field(work, "planned_lists")),
+    listsRead: asU64(field(work, "lists_read")),
+    chunksOpened: asU64(field(work, "chunks_opened")),
+    chunksErased: asU64(field(work, "chunks_erased")),
+    codesScored: asU64(field(work, "codes_scored")),
+    rowsOpened: asU64(field(work, "rows_opened")),
+    rowsReranked: asU64(field(work, "rows_reranked")),
+    bytesRead: asU64(field(work, "bytes_read")),
+    cacheHits: asU64(field(work, "cache_hits")),
+    cacheTemperature: asWireEnum(
+      field(work, "cache_temperature"),
+      RecallTraceIvfCacheTemperature,
+    ) as RecallTraceIvfCacheTemperature,
+    ioWaitUs: asU64(field(work, "io_wait_us")),
+    hopUs: asU64(field(work, "hop_us")),
+    complete: asBool(field(work, "complete")),
+  };
+}
+
+function validateDiskIvfWork(strategy: RecallTraceReadStrategy, hasWork: boolean): void {
+  if ((strategy === RecallTraceReadStrategy.DiskIvf) !== hasWork) {
+    throw new CborError("disk_ivf work must accompany exactly the disk IVF read strategy");
+  }
+}
+
+function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
+  const strategy = asWireEnum(r.strategy, RecallTraceReadStrategy) as RecallTraceReadStrategy;
+  validateDiskIvfWork(strategy, r.diskIvf != null);
+  const value = new Map<string, unknown>([
     ["space", asUuidBytes(r.space)],
     ["tip", r.tip === null ? null : encodeRecallTraceSpaceTip(r.tip)],
     ["coverage", r.coverage],
-    ["strategy", r.strategy],
+    ["strategy", strategy],
     ["frames_opened", r.framesOpened],
     ["rows_visited", r.rowsVisited],
     ["rows_scored", r.rowsScored],
@@ -8587,16 +8676,24 @@ function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknow
     ["latency_micros", r.latencyMicros],
     ["planned", encodeNullable(r.planned, encodeRecallTraceVectorPlan)],
   ]);
+  setOptional(value, "disk_ivf", r.diskIvf, encodeRecallTraceDiskIvf);
+  return value;
 }
 
 function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
   const r = asMap(value);
   const tip = r.get("tip");
+  const strategy = asWireEnum(
+    field(r, "strategy"),
+    RecallTraceReadStrategy,
+  ) as RecallTraceReadStrategy;
+  const work = r.get("disk_ivf");
+  validateDiskIvfWork(strategy, work != null);
   return {
     space: asUuidBytes(field(r, "space")),
     tip: tip == null ? null : decodeRecallTraceSpaceTip(tip),
     coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
-    strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
+    strategy,
     framesOpened: asOpt(r.get("frames_opened"), asU64),
     rowsVisited: asOpt(r.get("rows_visited"), asU64),
     rowsScored: asOpt(r.get("rows_scored"), asU64),
@@ -8604,6 +8701,7 @@ function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
     hits: asU64(field(r, "hits")),
     latencyMicros: asU64(field(r, "latency_micros")),
     planned: asOpt(r.get("planned"), decodeRecallTraceVectorPlan),
+    ...(work == null ? {} : { diskIvf: decodeRecallTraceDiskIvf(work) }),
   };
 }
 

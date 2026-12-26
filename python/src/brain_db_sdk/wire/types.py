@@ -6179,6 +6179,7 @@ class RecallTraceReadStrategy:
     RESIDENT_HNSW = 2
     SHARED_HNSW = 3
     MIXED = 4
+    DISK_IVF = 5
 
 
 @dataclass
@@ -6235,7 +6236,7 @@ class RecallTraceVectorPlan:
     path: int  # RecallTraceVectorPath discriminant
     # Which rows feed the path and how the read's filter is applied.
     regime: int  # RecallTraceVectorRegime discriminant
-    # Probe beam of an ``ANN`` path; absent on an exact path.
+    # Probe beam of an ``ANN`` path; absent on an exact or ``IVF`` path.
     ef: Optional[int]  # u32
     # Committed memory rows the plan counted: the counted matches for an
     # ``OVER_MATCHES`` or ``MATCH_AWARE`` regime, else the space's rows. A
@@ -6277,6 +6278,87 @@ class RecallTraceVectorPlan:
         )
 
 
+class RecallTraceIvfCacheTemperature:
+    """The mix of decoded chunk cache lookups for one IVF probe."""
+
+    UNOBSERVED = 0
+    COLD = 1
+    MIXED = 2
+    WARM = 3
+
+
+@dataclass
+class RecallTraceDiskIvf:
+    """Work performed by the disk IVF probe before returning candidates."""
+
+    # Number of lists selected by the plan.
+    planned_lists: int  # u64
+    # Lists processed, including lists served from cache.
+    lists_read: int  # u64
+    # Sealed chunks opened successfully.
+    chunks_opened: int  # u64
+    # Chunks skipped because their key domain was erased.
+    chunks_erased: int  # u64
+    # Codes scored from published chunks and resident tails.
+    codes_scored: int  # u64
+    # Full vector rows opened and scored exactly.
+    rows_opened: int  # u64
+    # Full rows read for reranking, before admission and pruning.
+    rows_reranked: int  # u64
+    # Chunk and vector extent bytes returned by I/O.
+    bytes_read: int  # u64
+    # Decoded chunk cache hits at probe preparation.
+    cache_hits: int  # u64
+    # Observed mix of chunk cache hits and misses.
+    cache_temperature: int  # RecallTraceIvfCacheTemperature discriminant
+    # Time waiting for the probe I/O rounds.
+    io_wait_us: int  # u64
+    # Worker handoff and wake time for the list and rerank steps.
+    hop_us: int  # u64
+    # Whether the planned rounds finished and covered the backlog.
+    complete: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "planned_lists": _wire_uint(self.planned_lists, "planned_lists", 64),
+            "lists_read": _wire_uint(self.lists_read, "lists_read", 64),
+            "chunks_opened": _wire_uint(self.chunks_opened, "chunks_opened", 64),
+            "chunks_erased": _wire_uint(self.chunks_erased, "chunks_erased", 64),
+            "codes_scored": _wire_uint(self.codes_scored, "codes_scored", 64),
+            "rows_opened": _wire_uint(self.rows_opened, "rows_opened", 64),
+            "rows_reranked": _wire_uint(self.rows_reranked, "rows_reranked", 64),
+            "bytes_read": _wire_uint(self.bytes_read, "bytes_read", 64),
+            "cache_hits": _wire_uint(self.cache_hits, "cache_hits", 64),
+            "cache_temperature": _wire_enum(self.cache_temperature, RecallTraceIvfCacheTemperature),
+            "io_wait_us": _wire_uint(self.io_wait_us, "io_wait_us", 64),
+            "hop_us": _wire_uint(self.hop_us, "hop_us", 64),
+            "complete": _wire_bool(self.complete, "complete"),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceDiskIvf:
+        return cls(
+            _wire_uint(m["planned_lists"], "planned_lists", 64),
+            _wire_uint(m["lists_read"], "lists_read", 64),
+            _wire_uint(m["chunks_opened"], "chunks_opened", 64),
+            _wire_uint(m["chunks_erased"], "chunks_erased", 64),
+            _wire_uint(m["codes_scored"], "codes_scored", 64),
+            _wire_uint(m["rows_opened"], "rows_opened", 64),
+            _wire_uint(m["rows_reranked"], "rows_reranked", 64),
+            _wire_uint(m["bytes_read"], "bytes_read", 64),
+            _wire_uint(m["cache_hits"], "cache_hits", 64),
+            _wire_enum(m["cache_temperature"], RecallTraceIvfCacheTemperature),
+            _wire_uint(m["io_wait_us"], "io_wait_us", 64),
+            _wire_uint(m["hop_us"], "hop_us", 64),
+            _wire_bool(m["complete"], "complete"),
+        )
+
+
+def _validate_disk_ivf_work(strategy: int, has_work: bool) -> None:
+    if (strategy == RecallTraceReadStrategy.DISK_IVF) != has_work:
+        raise ValueError("disk_ivf work must accompany exactly the disk IVF read strategy")
+
+
 @dataclass
 class RecallTraceSpaceRead:
     """What one space's semantic read did during RECALL."""
@@ -6300,13 +6382,17 @@ class RecallTraceSpaceRead:
     # ``strategy``, ``coverage`` and the counters report it carried out.
     # Absent when the read was not planned from the space's statistics.
     planned: Optional[RecallTraceVectorPlan]
+    # Measured work of an executed disk IVF probe.
+    disk_ivf: Optional[RecallTraceDiskIvf] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        strategy = _wire_enum(self.strategy, RecallTraceReadStrategy)
+        _validate_disk_ivf_work(strategy, self.disk_ivf is not None)
+        value = {
             "space": self.space,
             "tip": None if self.tip is None else self.tip.to_map(),
             "coverage": self.coverage,
-            "strategy": self.strategy,
+            "strategy": strategy,
             "frames_opened": self.frames_opened,
             "rows_visited": _wire_optional(self.rows_visited, "rows_visited", _wire_uint, 64),
             "rows_scored": self.rows_scored,
@@ -6315,16 +6401,22 @@ class RecallTraceSpaceRead:
             "latency_micros": self.latency_micros,
             "planned": None if self.planned is None else self.planned.to_map(),
         }
+        if self.disk_ivf is not None:
+            value["disk_ivf"] = self.disk_ivf.to_map()
+        return value
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceRead:
         tip = m.get("tip")
         planned = m.get("planned")
+        strategy = _wire_enum(m["strategy"], RecallTraceReadStrategy)
+        work = m.get("disk_ivf")
+        _validate_disk_ivf_work(strategy, work is not None)
         return cls(
             _wire_uuid(m["space"], "space"),
             None if tip is None else RecallTraceSpaceTip.from_map(tip),
             _wire_enum(m["coverage"], RecallTraceCoverage),
-            _wire_enum(m["strategy"], RecallTraceReadStrategy),
+            strategy,
             _wire_optional(m.get("frames_opened"), "frames_opened", _wire_uint, 64),
             _wire_optional(m.get("rows_visited"), "rows_visited", _wire_uint, 64),
             _wire_optional(m.get("rows_scored"), "rows_scored", _wire_uint, 64),
@@ -6332,6 +6424,7 @@ class RecallTraceSpaceRead:
             _wire_uint(m["hits"], "hits", 64),
             _wire_uint(m["latency_micros"], "latency_micros", 64),
             None if planned is None else RecallTraceVectorPlan.from_map(planned),
+            None if work is None else RecallTraceDiskIvf.from_map(_as_map(work)),
         )
 
 
