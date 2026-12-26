@@ -3,8 +3,9 @@
 //! for it: each declared path and regime decodes, an undeclared path or regime
 //! or a plan sent as a positional array is refused.
 
-use brain_db_sdk::http::types::{
-    RecallDegraded, RecallTraceSpaceRead, RecallTraceVectorPlan, VectorPath, VectorRegime,
+use brain_db_sdk::http::{
+    IvfCacheTemperature, ReadStrategy, RecallDegraded, RecallTraceDiskIvf, RecallTraceSpaceRead,
+    RecallTraceVectorPlan, VectorPath, VectorRegime,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -251,4 +252,131 @@ fn a_plan_carries_ef_exactly_on_the_ann_path() {
     );
     let plan: RecallTraceVectorPlan = decode(plan("ann", json!(1))).expect("ann ef 1");
     assert_eq!(plan.ef, Some(1));
+}
+
+fn disk_ivf_work() -> Value {
+    json!({
+        "planned_lists": 4,
+        "lists_read": 3,
+        "chunks_opened": 6,
+        "chunks_erased": 1,
+        "codes_scored": 42,
+        "rows_opened": 10,
+        "rows_reranked": 12,
+        "bytes_read": (1u64 << 53) + 1,
+        "cache_hits": 0,
+        "cache_temperature": "cold",
+        "io_wait_us": u64::MAX,
+        "hop_us": 7,
+        "complete": true,
+    })
+}
+
+fn disk_ivf_read(work: Value) -> Value {
+    let mut read = space_read(json!(12), plan("ivf", json!(null)));
+    read["strategy"] = json!("disk_ivf");
+    read["disk_ivf"] = work;
+    read
+}
+
+#[test]
+fn disk_ivf_read_preserves_measured_work_and_its_plan() {
+    for (label, complete, temperature) in [
+        ("unobserved", false, IvfCacheTemperature::Unobserved),
+        ("cold", true, IvfCacheTemperature::Cold),
+        ("mixed", false, IvfCacheTemperature::Mixed),
+        ("warm", true, IvfCacheTemperature::Warm),
+    ] {
+        let mut work = disk_ivf_work();
+        work["cache_temperature"] = json!(label);
+        work["complete"] = json!(complete);
+        let read: RecallTraceSpaceRead = decode(disk_ivf_read(work)).expect(label);
+        assert_eq!(read.strategy, ReadStrategy::DiskIvf);
+        let planned = read.planned.expect("IVF plan");
+        assert_eq!((planned.path, planned.ef), (VectorPath::Ivf, None));
+        assert_eq!(
+            read.disk_ivf,
+            Some(RecallTraceDiskIvf {
+                planned_lists: 4,
+                lists_read: 3,
+                chunks_opened: 6,
+                chunks_erased: 1,
+                codes_scored: 42,
+                rows_opened: 10,
+                rows_reranked: 12,
+                bytes_read: (1u64 << 53) + 1,
+                cache_hits: 0,
+                cache_temperature: temperature,
+                io_wait_us: u64::MAX,
+                hop_us: 7,
+                complete,
+            })
+        );
+    }
+}
+
+#[test]
+fn disk_ivf_work_requires_disk_execution_independent_of_the_plan() {
+    let mut missing = disk_ivf_read(disk_ivf_work());
+    missing.as_object_mut().expect("object").remove("disk_ivf");
+    assert!(decode::<RecallTraceSpaceRead>(missing).is_err());
+
+    for (strategy, path, ef) in [
+        ("rescore", "exact", None),
+        ("resident_hnsw", "ann", Some(64)),
+        ("rescore", "ivf", None),
+    ] {
+        let mut read = space_read(json!(12), plan(path, json!(ef)));
+        read["strategy"] = json!(strategy);
+        assert_eq!(
+            decode::<RecallTraceSpaceRead>(read.clone())
+                .expect(path)
+                .disk_ivf,
+            None
+        );
+        read["disk_ivf"] = Value::Null;
+        assert!(
+            decode::<RecallTraceSpaceRead>(read.clone()).is_err(),
+            "{path}"
+        );
+        read["disk_ivf"] = disk_ivf_work();
+        assert!(decode::<RecallTraceSpaceRead>(read).is_err(), "{path}");
+    }
+
+    let mut read = disk_ivf_read(disk_ivf_work());
+    read["planned"]["ef"] = json!(64);
+    assert!(decode::<RecallTraceSpaceRead>(read).is_err());
+}
+
+#[test]
+fn disk_ivf_work_refuses_malformed_counters_and_probe_metadata() {
+    let work = disk_ivf_work();
+    for field in work.as_object().expect("object").keys() {
+        let mut missing = work.clone();
+        missing.as_object_mut().expect("object").remove(field);
+        assert!(
+            decode::<RecallTraceSpaceRead>(disk_ivf_read(missing)).is_err(),
+            "{field}"
+        );
+        let mut invalid = work.clone();
+        for value in match field.as_str() {
+            "cache_temperature" => vec![json!("unknown"), json!(0), json!(null)],
+            "complete" => vec![json!("true"), json!(1), json!(null)],
+            _ => vec![json!(-1), json!(0.5), json!(true), json!("1"), json!(null)],
+        } {
+            invalid[field] = value;
+            assert!(
+                decode::<RecallTraceSpaceRead>(disk_ivf_read(invalid.clone())).is_err(),
+                "{field}"
+            );
+        }
+    }
+    for malformed in [json!(null), json!([]), json!("cold")] {
+        assert!(decode::<RecallTraceSpaceRead>(disk_ivf_read(malformed)).is_err());
+    }
+    let overflow = disk_ivf_read(work).to_string().replace(
+        &u64::MAX.to_string(),
+        &(u128::from(u64::MAX) + 1).to_string(),
+    );
+    assert!(serde_json::from_str::<RecallTraceSpaceRead>(&overflow).is_err());
 }

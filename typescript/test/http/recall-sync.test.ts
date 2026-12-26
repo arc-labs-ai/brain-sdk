@@ -7,13 +7,6 @@ import {
   type VectorRegime,
 } from "../../src/http/index.js";
 
-// brain-edge src/dto/memory.rs: `RecallDegradedDto` names five markers;
-// `RecallTraceSpaceReadDto` carries `rows_visited` after `frames_opened` and
-// `planned` last, both `null` when unknown; `RecallTraceVectorPlanDto` carries
-// `path` (`VectorPathDto`: exact, ann, exact_bounded), `regime` (`VectorRegimeDto`:
-// unfiltered, scan_filtered, over_matches, match_aware, deepened), `ef` as u32, `rows`,
-// `estimate_micros` and `share_micros` as u64, and `index_wanted` as a boolean.
-
 const U32_MAX = 0xffff_ffff;
 const U64_MAX = "18446744073709551615";
 const U64_OVER = "18446744073709551616";
@@ -99,6 +92,7 @@ describe("recall trace planned space reads", () => {
     ["exact", null],
     ["ann", 64],
     ["exact_bounded", null],
+    ["ivf", null],
   ])("carries a %s plan and rows_visited", async (path, ef) => {
     const out = await traced([spaceRead({ planned: plan({ path, ef }) })]);
     const read = out.trace?.spaceReads[0];
@@ -291,5 +285,111 @@ describe("recall trace planned space reads", () => {
 
   it("refuses a space read that is not an object", async () => {
     await expect(traced([[]])).rejects.toThrow(refused);
+  });
+});
+
+function diskIvfWork(overrides: Record<string, unknown> = {}) {
+  return {
+    planned_lists: 4,
+    lists_read: 3,
+    chunks_opened: 6,
+    chunks_erased: 1,
+    codes_scored: 42,
+    rows_opened: 10,
+    rows_reranked: 12,
+    bytes_read: "@wide",
+    cache_hits: 0,
+    cache_temperature: "cold",
+    io_wait_us: "@max",
+    hop_us: 7,
+    complete: true,
+    ...overrides,
+  };
+}
+
+const wideCounters = { "@wide": "9007199254740993", "@max": U64_MAX };
+
+function diskIvfRead(work: unknown) {
+  return spaceRead({ strategy: "disk_ivf", planned: plan({ path: "ivf" }), disk_ivf: work });
+}
+
+describe("recall trace disk IVF work", () => {
+  it("preserves measured work and the plan for every cache temperature", async () => {
+    for (const [cacheTemperature, complete] of [
+      ["unobserved", false],
+      ["cold", true],
+      ["mixed", false],
+      ["warm", true],
+    ] as const) {
+      const result = await traced(
+        [diskIvfRead(diskIvfWork({ cache_temperature: cacheTemperature, complete }))],
+        wideCounters,
+      );
+      const read = result.trace?.spaceReads[0];
+      expect(read?.strategy).toBe("disk_ivf");
+      expect(read?.planned).toMatchObject({ path: "ivf", ef: null });
+      expect(read?.diskIvf).toEqual({
+        plannedLists: 4,
+        listsRead: 3,
+        chunksOpened: 6,
+        chunksErased: 1,
+        codesScored: 42,
+        rowsOpened: 10,
+        rowsReranked: 12,
+        bytesRead: 9_007_199_254_740_993n,
+        cacheHits: 0,
+        cacheTemperature,
+        ioWaitUs: BigInt(U64_MAX),
+        hopUs: 7,
+        complete,
+      });
+    }
+  });
+
+  it("requires work exactly on disk execution regardless of the plan", async () => {
+    await expect(traced([diskIvfRead(undefined)])).rejects.toThrow(/\.disk_ivf$/);
+    for (const [strategy, path, ef] of [
+      ["rescore", "exact", null],
+      ["resident_hnsw", "ann", 64],
+      ["rescore", "ivf", null],
+    ] as const) {
+      const read = spaceRead({ strategy, planned: plan({ path, ef }) });
+      expect((await traced([read])).trace?.spaceReads[0]).not.toHaveProperty("diskIvf");
+      for (const work of [null, diskIvfWork()]) {
+        await expect(traced([{ ...read, disk_ivf: work }], wideCounters)).rejects.toThrow(
+          /\.disk_ivf$/,
+        );
+      }
+    }
+
+    await expect(
+      traced(
+        [{ ...diskIvfRead(diskIvfWork()), planned: plan({ path: "ivf", ef: 64 }) }],
+        wideCounters,
+      ),
+    ).rejects.toThrow(/planned\.ef$/);
+  });
+
+  it("refuses malformed counters and probe metadata", async () => {
+    for (const malformed of [null, [], "cold"]) {
+      await expect(traced([diskIvfRead(malformed)])).rejects.toThrow(/\.disk_ivf$/);
+    }
+
+    const work: Record<string, unknown> = diskIvfWork();
+    for (const field of Object.keys(work)) {
+      const invalidMetadata: Record<string, unknown[]> = {
+        cache_temperature: ["unknown", 0, null],
+        complete: ["true", 1, null],
+      };
+      const invalid = invalidMetadata[field] ?? [-1, 0.5, true, "1", null, "@over"];
+      for (const value of [undefined, ...invalid]) {
+        await expect(
+          traced([diskIvfRead({ ...work, [field]: value })], {
+            ...wideCounters,
+            "@over": U64_OVER,
+          }),
+        ).rejects.toThrow(new RegExp(String.raw`\.disk_ivf\.${field}$`));
+      }
+    }
   });
 });

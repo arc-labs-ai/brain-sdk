@@ -282,13 +282,17 @@ export type ReadStrategy =
   | "resident_hnsw"
   | "shared_hnsw"
   | "mixed"
+  | "disk_ivf"
   | "unknown";
+/** The mix of cache lookups the disk IVF probe observed. */
+export type IvfCacheTemperature = "unobserved" | "cold" | "mixed" | "warm";
 /** How a planned memory-vector read takes rows from the space: `"exact"`
  * scores every row exactly (the estimate fits the share, or no cost is
  * measured yet); `"ann"` probes the approximate index and re-scores every
  * candidate exactly; `"exact_bounded"` scores rows exactly until the share
- * ends, because the estimate does not fit it and no index is ready. */
-export type VectorPath = "exact" | "ann" | "exact_bounded";
+ * ends, because the estimate does not fit it and no index is ready;
+ * `"ivf"` probes the disk IVF index and re-ranks candidates exactly. */
+export type VectorPath = "exact" | "ann" | "exact_bounded" | "ivf";
 /** Which rows feed a planned memory-vector read and how its filter is applied:
  * `"unfiltered"` admits every row of the path; `"scan_filtered"` is an exact
  * scan whose filter drops excluded rows; `"over_matches"` reads and scores
@@ -1375,13 +1379,31 @@ export interface RecallTraceSpaceRead {
    * `strategy`, `coverage` and the counters report it carried out; `null`
    * when the read was not planned from the space's statistics. */
   planned: RecallTraceVectorPlan | null;
+  /** Measured work of an executed disk IVF probe. */
+  diskIvf?: RecallTraceDiskIvf;
+}
+/** Measured list and rerank work of a disk IVF probe. */
+export interface RecallTraceDiskIvf {
+  plannedLists: number | bigint;
+  listsRead: number | bigint;
+  chunksOpened: number | bigint;
+  chunksErased: number | bigint;
+  codesScored: number | bigint;
+  rowsOpened: number | bigint;
+  rowsReranked: number | bigint;
+  bytesRead: number | bigint;
+  cacheHits: number | bigint;
+  cacheTemperature: IvfCacheTemperature;
+  ioWaitUs: number | bigint;
+  hopUs: number | bigint;
+  complete: boolean;
 }
 /** The memory-vector access path a recall planned for one space. */
 export interface RecallTraceVectorPlan {
   path: VectorPath;
   /** Which rows feed the path and how the read's filter is applied. */
   regime: VectorRegime;
-  /** The probe beam of an `"ann"` path; `null` on an exact path. */
+  /** The probe beam of an `"ann"` path; `null` on every other path. */
   ef: number | null;
   /** Committed memory rows the plan counted: the counted matches for an
    * `"over_matches"` or `"match_aware"` regime, else the space's rows. A
@@ -1720,12 +1742,20 @@ export function checkRecallSets(sets: unknown): void {
 const MAX_U64 = 18_446_744_073_709_551_615n;
 
 function isOptionalU64(value: unknown): boolean {
-  if (value === null) return true;
+  return value === null || isU64(value);
+}
+
+function isU64(value: unknown): boolean {
   if (typeof value === "bigint") return value >= 0n && value <= MAX_U64;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-const VECTOR_PATHS: ReadonlySet<unknown> = new Set<VectorPath>(["exact", "ann", "exact_bounded"]);
+const VECTOR_PATHS: ReadonlySet<unknown> = new Set<VectorPath>([
+  "exact",
+  "ann",
+  "exact_bounded",
+  "ivf",
+]);
 const VECTOR_REGIMES: ReadonlySet<unknown> = new Set<VectorRegime>([
   "unfiltered",
   "scan_filtered",
@@ -1734,12 +1764,46 @@ const VECTOR_REGIMES: ReadonlySet<unknown> = new Set<VectorRegime>([
   "deepened",
 ]);
 
-/** Refuse a space read whose `rows_visited` is not an optional u64, or whose
- * `planned` is neither `null` nor a plan the edge sends: a declared path and
- * regime, a nonzero u32 `ef` on an `ann` path and `null` on an exact one, optional u64
- * counters and a boolean `index_wanted`. A missing `rows_visited`, `planned`,
- * `ef`, `rows`, `estimate_micros` or `share_micros` reads as `null`; a trace
- * without `space_reads` has nothing to check. */
+const IVF_CACHE_TEMPERATURES: ReadonlySet<unknown> = new Set<IvfCacheTemperature>([
+  "unobserved",
+  "cold",
+  "mixed",
+  "warm",
+]);
+
+const DISK_IVF_COUNTERS = Object.entries({
+  plannedLists: "planned_lists",
+  listsRead: "lists_read",
+  chunksOpened: "chunks_opened",
+  chunksErased: "chunks_erased",
+  codesScored: "codes_scored",
+  rowsOpened: "rows_opened",
+  rowsReranked: "rows_reranked",
+  bytesRead: "bytes_read",
+  cacheHits: "cache_hits",
+  ioWaitUs: "io_wait_us",
+  hopUs: "hop_us",
+} satisfies Record<Exclude<keyof RecallTraceDiskIvf, "cacheTemperature" | "complete">, string>);
+
+function checkDiskIvfWork(read: RecallTraceSpaceRead): void {
+  const work = read.diskIvf;
+  if ((read.strategy === "disk_ivf") !== (work !== undefined)) {
+    invalidRecallField("trace.space_reads.disk_ivf");
+  }
+  if (work === undefined) return;
+  if (!isJsonObject(work)) invalidRecallField("trace.space_reads.disk_ivf");
+  for (const [key, name] of DISK_IVF_COUNTERS) {
+    if (!isU64(work[key])) invalidRecallField(`trace.space_reads.disk_ivf.${name}`);
+  }
+  if (!IVF_CACHE_TEMPERATURES.has(work.cacheTemperature)) {
+    invalidRecallField("trace.space_reads.disk_ivf.cache_temperature");
+  }
+  if (typeof work.complete !== "boolean") {
+    invalidRecallField("trace.space_reads.disk_ivf.complete");
+  }
+}
+
+/** Validate executed work and the independent plan of each traced space read. */
 function checkRecallSpaceReads(reads: unknown): void {
   if (reads === undefined) return;
   if (!Array.isArray(reads)) invalidRecallField("trace.space_reads");
@@ -1748,6 +1812,7 @@ function checkRecallSpaceReads(reads: unknown): void {
     read.rowsVisited ??= null;
     read.planned ??= null;
     if (!isOptionalU64(read.rowsVisited)) invalidRecallField("trace.space_reads.rows_visited");
+    checkDiskIvfWork(read);
     const plan = read.planned;
     if (plan === null) continue;
     if (!isJsonObject(plan)) invalidRecallField("trace.space_reads.planned");

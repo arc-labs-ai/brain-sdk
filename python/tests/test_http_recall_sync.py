@@ -1,19 +1,17 @@
-"""HTTP recall follows brain-edge's degraded markers and planned space reads.
-
-brain-edge src/dto/memory.rs: `RecallDegradedDto` names five markers;
-`RecallTraceSpaceReadDto` carries `rows_visited` after `frames_opened` and
-`planned` last, both `null` when unknown; `RecallTraceVectorPlanDto` carries
-`path` (`VectorPathDto`: exact, ann, exact_bounded), `regime` (`VectorRegimeDto`:
-unfiltered, scan_filtered, over_matches, match_aware, deepened), `ef` as u32, `rows`,
-`estimate_micros` and `share_micros` as u64, and `index_wanted` as a boolean.
-"""
+"""HTTP recall decodes degraded markers, vector plans and executed disk probes."""
 
 from typing import Any, get_args
 
 import pytest
 from http_responses import recall_response
 
-from brain_db_sdk.http import RecallDegraded, RecallTraceVectorPlan, VectorPath, VectorRegime
+from brain_db_sdk.http import (
+    RecallDegraded,
+    RecallTraceDiskIvf,
+    RecallTraceVectorPlan,
+    VectorPath,
+    VectorRegime,
+)
 from brain_db_sdk.http.types import RecallResult, RecallTrace, RecallTraceSpaceRead
 
 U64_MAX = (1 << 64) - 1
@@ -148,7 +146,7 @@ def test_a_recall_run_whole_has_no_degraded_marker() -> None:
 
 
 def test_vector_path_declares_exactly_the_edge_paths() -> None:
-    assert get_args(VectorPath) == ("exact", "ann", "exact_bounded")
+    assert get_args(VectorPath) == ("exact", "ann", "exact_bounded", "ivf")
 
 
 @pytest.mark.parametrize(("path", "ef"), [("exact", None), ("ann", 64), ("exact_bounded", None)])
@@ -354,6 +352,7 @@ def test_space_read_fields_follow_the_edge_order() -> None:
         "hits",
         "latency_micros",
         "planned",
+        "disk_ivf",
     ]
     assert list(RecallTraceVectorPlan.__dataclass_fields__) == [
         "path",
@@ -486,3 +485,89 @@ def test_an_ann_plan_without_a_nonzero_ef_is_refused(ef: object) -> None:
         del body["ef"]
     with pytest.raises(ValueError, match="planned ef must be a nonzero u32 on an ann path"):
         RecallTraceSpaceRead.from_dict(space_read(planned=body))
+
+
+def disk_ivf_work(**overrides: Any) -> dict[str, Any]:
+    return {
+        "planned_lists": 4,
+        "lists_read": 3,
+        "chunks_opened": 6,
+        "chunks_erased": 1,
+        "codes_scored": 42,
+        "rows_opened": 10,
+        "rows_reranked": 12,
+        "bytes_read": (1 << 53) + 1,
+        "cache_hits": 0,
+        "cache_temperature": "cold",
+        "io_wait_us": U64_MAX,
+        "hop_us": 7,
+        "complete": True,
+        **overrides,
+    }
+
+
+def test_disk_ivf_read_preserves_measured_work_and_its_plan() -> None:
+    for temperature, complete in (
+        ("unobserved", False),
+        ("cold", True),
+        ("mixed", False),
+        ("warm", True),
+    ):
+        work = disk_ivf_work(cache_temperature=temperature, complete=complete)
+        result = RecallResult.from_dict(
+            recall_response(
+                trace=trace(
+                    space_read(strategy="disk_ivf", planned=plan(path="ivf"), disk_ivf=work)
+                )
+            )
+        )
+        assert result.trace is not None
+        read = result.trace.space_reads[0]
+        assert read.strategy == "disk_ivf"
+        assert read.planned is not None
+        assert (read.planned.path, read.planned.ef) == ("ivf", None)
+        assert read.disk_ivf == RecallTraceDiskIvf(**work)
+
+
+def test_disk_ivf_work_requires_disk_execution_independent_of_the_plan() -> None:
+    with pytest.raises(ValueError, match="disk_ivf"):
+        RecallTraceSpaceRead.from_dict(space_read(strategy="disk_ivf", planned=plan(path="ivf")))
+
+    for strategy, path, ef in (
+        ("rescore", "exact", None),
+        ("resident_hnsw", "ann", 64),
+        ("rescore", "ivf", None),
+    ):
+        read = space_read(strategy=strategy, planned=plan(path=path, ef=ef))
+        assert RecallTraceSpaceRead.from_dict(read).disk_ivf is None
+        for unexpected in (None, disk_ivf_work()):
+            with pytest.raises(ValueError, match="disk_ivf"):
+                RecallTraceSpaceRead.from_dict({**read, "disk_ivf": unexpected})
+
+    with pytest.raises(ValueError, match="planned ef"):
+        RecallTraceSpaceRead.from_dict(
+            space_read(
+                strategy="disk_ivf", disk_ivf=disk_ivf_work(), planned=plan(path="ivf", ef=64)
+            )
+        )
+
+
+def test_disk_ivf_work_refuses_malformed_counters_and_probe_metadata() -> None:
+    read = space_read(strategy="disk_ivf", planned=plan(path="ivf"))
+    for malformed in (None, [], "cold"):
+        with pytest.raises(ValueError, match="disk_ivf"):
+            RecallTraceSpaceRead.from_dict({**read, "disk_ivf": malformed})
+
+    work = disk_ivf_work()
+    for field in work:
+        missing = {key: value for key, value in work.items() if key != field}
+        with pytest.raises(KeyError, match=field):
+            RecallTraceSpaceRead.from_dict({**read, "disk_ivf": missing})
+
+        invalid_values = {
+            "cache_temperature": ("unknown", 0, None),
+            "complete": ("true", 1, None),
+        }.get(field, (-1, 0.5, True, "1", None, U64_MAX + 1))
+        for invalid in invalid_values:
+            with pytest.raises(ValueError, match=r"disk_ivf|invalid response name"):
+                RecallTraceSpaceRead.from_dict({**read, "disk_ivf": {**work, field: invalid}})

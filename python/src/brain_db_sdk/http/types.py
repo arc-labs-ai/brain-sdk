@@ -59,6 +59,7 @@ from .names import (
     EmptyReason,
     ExtractorKind,
     IdentityRule,
+    IvfCacheTemperature,
     MemoryKind,
     PremiseContradiction,
     PremiseExtraction,
@@ -6088,6 +6089,44 @@ class RecallTraceSpaceTip:
         return cls(frames=d["frames"], rows=d["rows"])
 
 
+@dataclass(frozen=True)
+class RecallTraceDiskIvf:
+    """Measured list and rerank work of a disk IVF probe."""
+
+    planned_lists: int
+    lists_read: int
+    chunks_opened: int
+    chunks_erased: int
+    codes_scored: int
+    rows_opened: int
+    rows_reranked: int
+    bytes_read: int
+    cache_hits: int
+    cache_temperature: IvfCacheTemperature
+    io_wait_us: int
+    hop_us: int
+    complete: bool
+
+    @classmethod
+    def from_dict(cls, value: object) -> RecallTraceDiskIvf:
+        d = _list_object(value, "disk_ivf")
+        return cls(
+            planned_lists=_uint(d["planned_lists"], 64, "disk_ivf planned_lists"),
+            lists_read=_uint(d["lists_read"], 64, "disk_ivf lists_read"),
+            chunks_opened=_uint(d["chunks_opened"], 64, "disk_ivf chunks_opened"),
+            chunks_erased=_uint(d["chunks_erased"], 64, "disk_ivf chunks_erased"),
+            codes_scored=_uint(d["codes_scored"], 64, "disk_ivf codes_scored"),
+            rows_opened=_uint(d["rows_opened"], 64, "disk_ivf rows_opened"),
+            rows_reranked=_uint(d["rows_reranked"], 64, "disk_ivf rows_reranked"),
+            bytes_read=_uint(d["bytes_read"], 64, "disk_ivf bytes_read"),
+            cache_hits=_uint(d["cache_hits"], 64, "disk_ivf cache_hits"),
+            cache_temperature=decode(IvfCacheTemperature, d["cache_temperature"]),
+            io_wait_us=_uint(d["io_wait_us"], 64, "disk_ivf io_wait_us"),
+            hop_us=_uint(d["hop_us"], 64, "disk_ivf hop_us"),
+            complete=_list_bool(d["complete"], "disk_ivf complete"),
+        )
+
+
 @dataclass
 class RecallTraceSpaceRead:
     """One space the recall read."""
@@ -6110,15 +6149,22 @@ class RecallTraceSpaceRead:
     #: ``strategy``, ``coverage`` and the counters report it carried out;
     #: ``None`` when the read was not planned from the space's statistics.
     planned: Optional[RecallTraceVectorPlan]
+    #: Measured work of an executed disk IVF probe.
+    disk_ivf: Optional[RecallTraceDiskIvf]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTraceSpaceRead:
+        strategy = decode(ReadStrategy, d["strategy"])
+        has_work = "disk_ivf" in d
+        if (strategy == "disk_ivf") != has_work:
+            raise ValueError("disk_ivf work must accompany exactly the disk IVF read strategy")
+        disk_ivf = RecallTraceDiskIvf.from_dict(d["disk_ivf"]) if has_work else None
         tip = d.get("tip")
         return cls(
             space_id=d.get("space_id"),
             tip=None if tip is None else RecallTraceSpaceTip.from_dict(tip),
             coverage=decode(Coverage, d["coverage"]),
-            strategy=decode(ReadStrategy, d["strategy"]),
+            strategy=strategy,
             frames_opened=d.get("frames_opened"),
             rows_visited=_optional(
                 d, "rows_visited", lambda v: _uint(v, 64, "space read rows_visited")
@@ -6128,6 +6174,7 @@ class RecallTraceSpaceRead:
             hits=d["hits"],
             latency_micros=d["latency_micros"],
             planned=_optional(d, "planned", RecallTraceVectorPlan.from_dict),
+            disk_ivf=disk_ivf,
         )
 
 
@@ -6138,7 +6185,7 @@ class RecallTraceVectorPlan:
     path: VectorPath
     #: Which rows feed the path and how the read's filter is applied.
     regime: VectorRegime
-    #: The probe beam of an ``ann`` path; ``None`` on an exact path.
+    #: The probe beam of an ``ann`` path; ``None`` on every other path.
     ef: Optional[int]
     #: Committed memory rows the plan counted: the counted matches for an
     #: ``over_matches`` or ``match_aware`` regime, else the space's rows. A
@@ -6160,7 +6207,7 @@ class RecallTraceVectorPlan:
     def from_dict(cls, value: object) -> RecallTraceVectorPlan:
         """Decode a plan; a missing ``ef``, ``rows``, ``estimate_micros`` or
         ``share_micros`` reads as ``None``. An ``ann`` plan without a nonzero
-        ``ef``, or an exact plan with one, is refused."""
+        ``ef``, or any other plan with one, is refused."""
         d = _list_object(value, "space read planned")
         path = decode(VectorPath, d["path"])
         regime = decode(VectorRegime, d["regime"])

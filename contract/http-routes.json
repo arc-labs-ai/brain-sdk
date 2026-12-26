@@ -6261,6 +6261,75 @@
     }
    ]
   },
+  "RecallTraceDiskIvfDto": {
+   "fields": [
+    {
+     "name": "planned_lists",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "lists_read",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "chunks_opened",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "chunks_erased",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "codes_scored",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "rows_opened",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "rows_reranked",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "bytes_read",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "cache_hits",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "cache_temperature",
+     "serde": {},
+     "shape": "IvfCacheTemperatureDto"
+    },
+    {
+     "name": "io_wait_us",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "hop_us",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "complete",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
   "RecallTraceDispositionDto": {
    "fields": [
     {
@@ -7300,6 +7369,13 @@
      "name": "planned",
      "serde": {},
      "shape": "opt(RecallTraceVectorPlanDto)"
+    },
+    {
+     "name": "disk_ivf",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallTraceDiskIvfDto)"
     }
    ]
   },
@@ -11453,6 +11529,25 @@
     }
    ]
   },
+  "IvfCacheTemperatureDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unobserved"
+    },
+    {
+     "name": "Cold"
+    },
+    {
+     "name": "Mixed"
+    },
+    {
+     "name": "Warm"
+    }
+   ]
+  },
   "Known<MemoryRowCounts>": {
    "serde": {
     "rename_all": "snake_case",
@@ -12476,6 +12571,9 @@
     },
     {
      "name": "Mixed"
+    },
+    {
+     "name": "DiskIvf"
     }
    ]
   },
@@ -14224,6 +14322,9 @@
     },
     {
      "name": "ExactBounded"
+    },
+    {
+     "name": "Ivf"
     }
    ]
   },

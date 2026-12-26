@@ -178,14 +178,16 @@ TraceItemKind = Literal["memory", "statement", "entity", "relation", "unknown"]
 RetrieverStatus = Literal["success", "skipped", "timeout", "failure", "unknown"]
 Coverage = Literal["empty", "covered", "behind", "diverged", "unavailable"]
 ReadStrategy = Literal[
-    "rescore", "codes_then_rescore", "resident_hnsw", "shared_hnsw", "mixed", "unknown"
+    "rescore", "codes_then_rescore", "resident_hnsw", "shared_hnsw", "mixed", "disk_ivf", "unknown"
 ]
+IvfCacheTemperature = Literal["unobserved", "cold", "mixed", "warm"]
 #: How a planned memory-vector read takes rows from the space: ``exact``
 #: scores every row exactly (the estimate fits the share, or no cost is
 #: measured yet); ``ann`` probes the approximate index and re-scores every
 #: candidate exactly; ``exact_bounded`` scores rows exactly until the share
-#: ends, because the estimate does not fit it and no index is ready.
-VectorPath = Literal["exact", "ann", "exact_bounded"]
+#: ends, because the estimate does not fit it and no index is ready;
+#: ``ivf`` probes the disk IVF index and re-ranks candidates exactly.
+VectorPath = Literal["exact", "ann", "exact_bounded", "ivf"]
 #: Which rows feed a planned memory-vector read and how its filter is applied:
 #: ``unfiltered`` admits every row of the path; ``scan_filtered`` is an exact
 #: scan whose filter drops excluded rows; ``over_matches`` reads and scores

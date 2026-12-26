@@ -99,6 +99,34 @@ const TRACE = {
       hits: 1,
       latency_micros: 40,
     },
+    {
+      space_id: "archive",
+      tip: null,
+      frames_opened: null,
+      rows_visited: 5,
+      rows_scored: 6,
+      rows_dropped_dead: 0,
+      hits: 1,
+      latency_micros: 23,
+      planned: { path: "ivf", regime: "unfiltered", ef: null, index_wanted: false },
+      strategy: "disk_ivf",
+      coverage: "covered",
+      disk_ivf: {
+        planned_lists: 2,
+        lists_read: 1,
+        chunks_opened: 3,
+        chunks_erased: 1,
+        codes_scored: 6,
+        rows_opened: 4,
+        rows_reranked: 5,
+        bytes_read: 13,
+        cache_hits: 2,
+        cache_temperature: "mixed",
+        io_wait_us: 17,
+        hop_us: 19,
+        complete: false,
+      },
+    },
   ],
   filter_chain: {
     before: 2,
@@ -386,6 +414,10 @@ describe("recall trace", () => {
     expect(trace.spaceReads[0]?.spaceId).toBe("notes");
     expect(trace.spaceReads[0]?.coverage).toBe("unavailable");
     expect(trace.spaceReads[0]?.strategy).toBe("resident_hnsw");
+    expect(trace.spaceReads[1]).toMatchObject({
+      strategy: "disk_ivf",
+      diskIvf: { chunksErased: 1, cacheTemperature: "mixed", ioWaitUs: 17, complete: false },
+    });
     expect(trace.filterChain.droppedBySupersession[0]?.kind).toBe("statement");
     expect(trace.assembly.projectorDropped[0]?.cause).toBe("unknown");
     expect(trace.resolution.outcome).toBe("honoured");
