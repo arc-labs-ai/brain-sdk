@@ -1077,6 +1077,9 @@
     },
     {
      "name": "LimitExceeded"
+    },
+    {
+     "name": "Declined"
     }
    ]
   },

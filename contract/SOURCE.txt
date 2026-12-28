@@ -12,7 +12,7 @@ tools/http_borrowed_wire.json sha256: 25c84dbf6c22f6f08e0d7467d7e3fd7c3abfa8d74d
 
 The borrowed native declarations are compared against the SDK Rust wire
 types, which conformance/protocol.json pins to Brain DB at
-8da10582ae30c5b3f635a7dab45ea3336414e0b0.
+d942402d0986857a3283c8490c10ea2004a1dfde.
 
 The manifest records 70 tenant routes, 346 DTOs and 161 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
