@@ -274,6 +274,7 @@ const READ_STRATEGY = names<ReadStrategy>({
   resident_hnsw: true,
   shared_hnsw: true,
   mixed: true,
+  disk_ivf: true,
 });
 const PROJECTOR_DROP_CAUSE = names<ProjectorDropCause>({
   not_memory_backed: true,

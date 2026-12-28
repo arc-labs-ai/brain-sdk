@@ -4,8 +4,8 @@ its trace carries the rows it visited and the access path its plan chose.
 ``RecallDegradedWire`` is closed at ``SLOTS_PARTIAL`` (4),
 ``RecallTraceVectorPath`` at ``IVF`` (3) and
 ``RecallTraceVectorRegime`` at ``DEEPENED`` (4); a larger discriminant is
-refused. ``RecallTraceSpaceRead`` encodes its eleven keys in brain-db's order,
-with ``rows_visited`` after ``frames_opened`` and ``planned`` last."""
+refused. Space reads keep brain-db's field order, with measured disk IVF work
+following ``planned`` when the probe runs."""
 
 from __future__ import annotations
 
@@ -160,15 +160,72 @@ def test_absent_planned_and_rows_visited_keys_decode_as_none() -> None:
     assert decoded.rows_visited is None
 
 
-def test_a_traced_recall_carries_the_disk_ivf_plan_without_a_probe_beam() -> None:
-    body = read_body_fixture(CORPUS.parent / "recall-ivf", "resp_recall_trace_ivf")
+def _ivf_body() -> bytes:
+    return read_body_fixture(CORPUS.parent / "recall-ivf", "resp_recall_trace_ivf")
+
+
+def _ivf_read() -> dict[str, Any]:
+    return from_cbor(_ivf_body())["trace"]["space_reads"][0]
+
+
+def test_a_traced_recall_carries_disk_ivf_work_and_the_plan_without_a_probe_beam() -> None:
+    body = _ivf_body()
     frame = decode_payload(t.RecallResponseFrame, body)
     assert frame.trace is not None
     (read,) = frame.trace.space_reads
     assert read.planned is not None
     assert read.planned.path == t.RecallTraceVectorPath.IVF
     assert read.planned.ef is None
+    assert read.strategy == t.RecallTraceReadStrategy.DISK_IVF
+    work = read.disk_ivf
+    assert work is not None
+    assert work.chunks_erased == 1
+    assert work.cache_temperature == t.RecallTraceIvfCacheTemperature.MIXED
+    assert work.bytes_read == (1 << 64) - 1
+    assert work.io_wait_us == (1 << 53) + 1
+    assert work.hop_us == 0
+    assert work.complete is False
     assert encode_payload(frame) == body
+
+
+def test_disk_ivf_work_must_accompany_the_executed_disk_ivf_strategy() -> None:
+    missing = _ivf_read()
+    del missing["disk_ivf"]
+    assert "disk_ivf" in _read_refusal(missing)
+    assert "disk_ivf" in _read_refusal({**_ivf_read(), "strategy": 0})
+    assert "RecallTraceReadStrategy" in _read_refusal({**missing, "strategy": 6})
+
+
+def test_disk_ivf_work_requires_typed_counters_cache_temperature_and_completion() -> None:
+    for key, value, refusal in (
+        ("bytes_read", -1, "bytes_read"),
+        ("bytes_read", 0.5, "bytes_read"),
+        ("bytes_read", 1 << 64, "bytes_read"),
+        ("cache_temperature", 4, "RecallTraceIvfCacheTemperature"),
+        ("complete", 1, "complete"),
+    ):
+        read = _ivf_read()
+        read["disk_ivf"][key] = value
+        assert refusal in _read_refusal(read)
+    read = _ivf_read()
+    del read["disk_ivf"]["lists_read"]
+    assert "lists_read" in _read_refusal(read)
+
+    for code, temperature in (
+        (0, t.RecallTraceIvfCacheTemperature.UNOBSERVED),
+        (1, t.RecallTraceIvfCacheTemperature.COLD),
+        (2, t.RecallTraceIvfCacheTemperature.MIXED),
+        (3, t.RecallTraceIvfCacheTemperature.WARM),
+    ):
+        read = _ivf_read()
+        read["disk_ivf"].update(cache_temperature=code, complete=True)
+        wire = to_cbor(read)
+        decoded = decode_payload(t.RecallTraceSpaceRead, wire)
+        assert decoded.disk_ivf is not None
+        assert decoded.disk_ivf.cache_temperature == temperature
+        assert decoded.disk_ivf.complete is True
+        assert decoded.disk_ivf.chunks_erased == 1
+        assert encode_payload(decoded) == wire
 
 
 @pytest.mark.parametrize("code", [4, 42])

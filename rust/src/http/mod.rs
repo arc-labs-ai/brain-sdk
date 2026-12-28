@@ -110,6 +110,7 @@ pub use types::{
     RecallTraceHop, RecallTraceHopPath, RecallTraceOccurrence, RestoredEvent, SessionDetail,
     SupersededEvent,
 };
+pub use types::{IvfCacheTemperature, RecallTraceDiskIvf};
 pub use types::{
     LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
     LifecycleState, LiveLaggedEvent, SpaceStatus, SpaceStatusFailure, WaitSettledError,

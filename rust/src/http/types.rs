@@ -714,6 +714,8 @@ http_object! {
         /// Scores rows exactly until the share ends, because the estimate does
         /// not fit it and no index is ready.
         ExactBounded,
+        /// Probes lists in the disk IVF index and re-ranks candidates exactly.
+        Ivf,
     }
 }
 
@@ -746,6 +748,7 @@ http_object! {
         ResidentHnsw,
         SharedHnsw,
         Mixed,
+        DiskIvf,
         #[serde(other)]
         Unknown,
     }
@@ -1324,29 +1327,112 @@ http_object! {
     }
 }
 
+/// One space's index read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecallTraceSpaceRead {
+    /// The space, by the id the deployment names it with; `None` when it has
+    /// no name the caller can use.
+    pub space_id: Option<String>,
+    pub tip: Option<RecallTraceSpaceTip>,
+    pub coverage: Coverage,
+    pub strategy: ReadStrategy,
+    pub frames_opened: Option<u64>,
+    /// Rows the read took from the space: every row an exact scan visited,
+    /// or every candidate an index probe re-read; `None` without a scan
+    /// report.
+    pub rows_visited: Option<u64>,
+    pub rows_scored: Option<u64>,
+    pub rows_dropped_dead: Option<u64>,
+    pub hits: u64,
+    pub latency_micros: u64,
+    /// The access path the plan chose for this read before it ran, beside
+    /// what `strategy`, `coverage` and the counters report it carried out;
+    /// `None` when the read was not planned from the space's statistics.
+    pub planned: Option<RecallTraceVectorPlan>,
+    /// Measured work of an executed disk IVF probe.
+    pub disk_ivf: Option<RecallTraceDiskIvf>,
+}
+
+validated_by! { RecallTraceSpaceRead => RecallTraceSpaceReadFields }
+
+impl TryFrom<RecallTraceSpaceReadFields> for RecallTraceSpaceRead {
+    type Error = &'static str;
+
+    fn try_from(fields: RecallTraceSpaceReadFields) -> Result<Self, Self::Error> {
+        if (fields.strategy == ReadStrategy::DiskIvf) != fields.disk_ivf.is_some() {
+            return Err("disk_ivf work must accompany exactly the disk IVF read strategy");
+        }
+        Ok(Self {
+            space_id: fields.space_id,
+            tip: fields.tip,
+            coverage: fields.coverage,
+            strategy: fields.strategy,
+            frames_opened: fields.frames_opened,
+            rows_visited: fields.rows_visited,
+            rows_scored: fields.rows_scored,
+            rows_dropped_dead: fields.rows_dropped_dead,
+            hits: fields.hits,
+            latency_micros: fields.latency_micros,
+            planned: fields.planned,
+            disk_ivf: fields.disk_ivf,
+        })
+    }
+}
+
 http_object! {
-    /// One space's index read.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct RecallTraceSpaceRead {
-        /// The space, by the id the deployment names it with; `None` when it has
-        /// no name the caller can use.
-        pub space_id: Option<String>,
-        pub tip: Option<RecallTraceSpaceTip>,
-        pub coverage: Coverage,
-        pub strategy: ReadStrategy,
-        pub frames_opened: Option<u64>,
-        /// Rows the read took from the space: every row an exact scan visited,
-        /// or every candidate an index probe re-read; `None` without a scan
-        /// report.
-        pub rows_visited: Option<u64>,
-        pub rows_scored: Option<u64>,
-        pub rows_dropped_dead: Option<u64>,
-        pub hits: u64,
-        pub latency_micros: u64,
-        /// The access path the plan chose for this read before it ran, beside
-        /// what `strategy`, `coverage` and the counters report it carried out;
-        /// `None` when the read was not planned from the space's statistics.
-        pub planned: Option<RecallTraceVectorPlan>,
+    struct RecallTraceSpaceReadFields {
+        space_id: Option<String>,
+        tip: Option<RecallTraceSpaceTip>,
+        coverage: Coverage,
+        strategy: ReadStrategy,
+        frames_opened: Option<u64>,
+        rows_visited: Option<u64>,
+        rows_scored: Option<u64>,
+        rows_dropped_dead: Option<u64>,
+        hits: u64,
+        latency_micros: u64,
+        planned: Option<RecallTraceVectorPlan>,
+        #[serde(default, deserialize_with = "deserialize_disk_ivf_work")]
+        disk_ivf: Option<RecallTraceDiskIvf>,
+    }
+}
+
+fn deserialize_disk_ivf_work<'de, D>(decoder: D) -> Result<Option<RecallTraceDiskIvf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    RecallTraceDiskIvf::deserialize(decoder).map(Some)
+}
+
+http_object! {
+    /// Measured list and rerank work of a disk IVF probe.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RecallTraceDiskIvf {
+        pub planned_lists: u64,
+        pub lists_read: u64,
+        pub chunks_opened: u64,
+        pub chunks_erased: u64,
+        pub codes_scored: u64,
+        pub rows_opened: u64,
+        pub rows_reranked: u64,
+        pub bytes_read: u64,
+        pub cache_hits: u64,
+        pub cache_temperature: IvfCacheTemperature,
+        pub io_wait_us: u64,
+        pub hop_us: u64,
+        pub complete: bool,
+    }
+}
+
+http_object! {
+    /// The mix of cache lookups the disk IVF probe observed.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IvfCacheTemperature {
+        Unobserved,
+        Cold,
+        Mixed,
+        Warm,
     }
 }
 
@@ -1357,7 +1443,7 @@ pub struct RecallTraceVectorPlan {
     pub path: VectorPath,
     /// Which rows feed the path and how the read's filter is applied.
     pub regime: VectorRegime,
-    /// The probe beam of an `ann` path; `None` on an exact path.
+    /// The probe beam of an `ann` path; `None` on every other path.
     pub ef: Option<u32>,
     /// Committed memory rows the plan counted: the counted matches for an
     /// `over_matches` or `match_aware` regime, else the space's rows. A
@@ -1388,6 +1474,7 @@ impl TryFrom<RecallTraceVectorPlanFields> for RecallTraceVectorPlan {
             (VectorPath::Exact | VectorPath::ExactBounded, Some(_)) => {
                 return Err("an exact plan carries no ef");
             }
+            (VectorPath::Ivf, Some(_)) => return Err("an ivf plan carries no ef"),
             _ => {}
         }
         Ok(Self {

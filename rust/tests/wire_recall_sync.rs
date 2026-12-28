@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::types::{
-    RecallDegradedWire, RecallResponseFrame, RecallTraceCoverage, RecallTraceReadStrategy,
-    RecallTraceSpaceRead, RecallTraceVectorPath, RecallTraceVectorPlan, RecallTraceVectorRegime,
+    RecallDegradedWire, RecallResponseFrame, RecallTraceCoverage, RecallTraceIvfCacheTemperature,
+    RecallTraceReadStrategy, RecallTraceSpaceRead, RecallTraceVectorPath, RecallTraceVectorPlan,
+    RecallTraceVectorRegime,
 };
 use brain_db_sdk::ResponseEnvelope;
 use ciborium::value::Value;
@@ -149,6 +150,7 @@ fn a_space_read_carries_rows_visited_and_the_planned_path() {
                     share_micros: None,
                     index_wanted: true,
                 }),
+                disk_ivf: None,
             },
             "path {code}"
         );
@@ -204,10 +206,22 @@ fn an_unplanned_space_read_encodes_null_for_the_new_fields() {
     assert_eq!(to_cbor_bytes(&read), bytes);
 }
 
-#[test]
-fn a_traced_recall_carries_the_disk_ivf_plan_without_a_probe_beam() {
+fn ivf_body() -> &'static [u8] {
     let wire = include_bytes!("../../conformance/recall-ivf/resp_recall_trace_ivf.bin");
-    let (_, body) = ResponseEnvelope::decode_prefix(wire).unwrap();
+    ResponseEnvelope::decode_prefix(wire).unwrap().1
+}
+
+fn ivf_read() -> Value {
+    let mut body: Value = from_cbor_bytes(ivf_body()).unwrap();
+    field(field(&mut body, "trace"), "space_reads")
+        .as_array_mut()
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn a_traced_recall_carries_disk_ivf_work_and_the_plan_without_a_probe_beam() {
+    let body = ivf_body();
     let frame: RecallResponseFrame = from_cbor_bytes(body).unwrap();
     let trace = frame.trace.as_ref().unwrap();
     let [read] = trace.space_reads.as_slice() else {
@@ -216,7 +230,82 @@ fn a_traced_recall_carries_the_disk_ivf_plan_without_a_probe_beam() {
     let plan = read.planned.as_ref().unwrap();
     assert_eq!(plan.path, RecallTraceVectorPath::Ivf);
     assert_eq!(plan.ef, None);
+    assert_eq!(read.strategy, RecallTraceReadStrategy::DiskIvf);
+    let work = read.disk_ivf.unwrap();
+    assert_eq!(work.chunks_erased, 1);
+    assert_eq!(
+        work.cache_temperature,
+        RecallTraceIvfCacheTemperature::Mixed
+    );
+    assert_eq!(work.bytes_read, u64::MAX);
+    assert_eq!(work.io_wait_us, (1_u64 << 53) + 1);
+    assert_eq!(work.hop_us, 0);
+    assert!(!work.complete);
     assert_eq!(to_cbor_bytes(&frame), body);
+}
+
+#[test]
+fn disk_ivf_work_must_accompany_the_executed_disk_ivf_strategy() {
+    let mut missing = ivf_read();
+    missing
+        .as_map_mut()
+        .unwrap()
+        .retain(|(k, _)| k.as_text() != Some("disk_ivf"));
+    assert!(from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&missing)).is_err());
+
+    let mut unexpected = ivf_read();
+    *field(&mut unexpected, "strategy") = uint(0);
+    assert!(from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&unexpected)).is_err());
+
+    let mut unknown = missing;
+    *field(&mut unknown, "strategy") = uint(6);
+    assert!(from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&unknown)).is_err());
+}
+
+#[test]
+fn disk_ivf_work_requires_typed_counters_cache_temperature_and_completion() {
+    for (key, value) in [
+        ("bytes_read", Value::Integer((-1).into())),
+        ("bytes_read", Value::Float(0.5)),
+        (
+            "bytes_read",
+            Value::Tag(2, Box::new(Value::Bytes(vec![1, 0, 0, 0, 0, 0, 0, 0, 0]))),
+        ),
+        ("cache_temperature", uint(4)),
+        ("complete", uint(1)),
+    ] {
+        let mut read = ivf_read();
+        *field(field(&mut read, "disk_ivf"), key) = value;
+        assert!(
+            from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&read)).is_err(),
+            "{key}"
+        );
+    }
+    let mut missing = ivf_read();
+    field(&mut missing, "disk_ivf")
+        .as_map_mut()
+        .unwrap()
+        .retain(|(k, _)| k.as_text() != Some("lists_read"));
+    assert!(from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&missing)).is_err());
+
+    for (code, temperature) in [
+        (0, RecallTraceIvfCacheTemperature::Unobserved),
+        (1, RecallTraceIvfCacheTemperature::Cold),
+        (2, RecallTraceIvfCacheTemperature::Mixed),
+        (3, RecallTraceIvfCacheTemperature::Warm),
+    ] {
+        let mut read = ivf_read();
+        let work = field(&mut read, "disk_ivf");
+        *field(work, "cache_temperature") = uint(code);
+        *field(work, "complete") = Value::Bool(true);
+        let bytes = to_cbor_bytes(&read);
+        let decoded: RecallTraceSpaceRead = from_cbor_bytes(&bytes).unwrap();
+        let work = decoded.disk_ivf.unwrap();
+        assert_eq!(work.cache_temperature, temperature);
+        assert!(work.complete);
+        assert_eq!(work.chunks_erased, 1);
+        assert_eq!(to_cbor_bytes(&decoded), bytes);
+    }
 }
 
 #[test]
