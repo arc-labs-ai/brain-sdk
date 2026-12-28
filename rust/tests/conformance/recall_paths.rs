@@ -418,7 +418,7 @@ fn a_path_edge_names_the_claim_or_the_projected_relation_it_crossed() {
         text("assertion_relation"),
         Value::Map(vec![
             (text("relation_id"), Value::Bytes(vec![0x3c; 16])),
-            (text("from_role"), role("participant")),
+            (text("from_role"), role("subject")),
             (text("to_role"), role("object")),
             (
                 text("time"),
@@ -440,7 +440,7 @@ fn a_path_edge_names_the_claim_or_the_projected_relation_it_crossed() {
         panic!("a projected relation edge: {:?}", edge.evidence);
     };
     assert_eq!(projected.relation_id, [0x3c; 16]);
-    assert_eq!(projected.from_role.slot, GenericRelationSlot::Participant);
+    assert_eq!(projected.from_role.slot, GenericRelationSlot::Subject);
     assert_eq!(projected.to_role.slot, GenericRelationSlot::Object);
     assert_eq!(
         projected.time,

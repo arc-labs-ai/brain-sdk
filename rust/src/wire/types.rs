@@ -6865,6 +6865,14 @@ pub enum GenericRelationSlot {
     Origin = 5,
     /// A labelled qualifier; its role name labels it.
     Qualifier = 6,
+    Subject = 7,
+    Content = 8,
+    About = 9,
+    Time = 10,
+    Reason = 11,
+    Manner = 12,
+    Condition = 13,
+    Quantity = 14,
 }
 
 /// An entity edge: its identity, qualification, endpoints in the direction
