@@ -12,6 +12,7 @@ import { fromCbor, toCbor } from "../../src/wire/cbor.js";
 import {
   type ClaimValue,
   type EntityRef,
+  type GenericRelationSlot,
   MAX_EDGE_MEMORIES,
   MAX_PATHS,
   MAX_PATH_EDGES,
@@ -46,7 +47,7 @@ const apixaban: ClaimValue = {
 
 function edge(from: EntityRef, to: ClaimValue, memoryId: bigint): PathEdgeWire {
   return {
-    statement: new Uint8Array(16).fill(0x5a),
+    evidence: { kind: "claim", statementId: new Uint8Array(16).fill(0x5a) },
     relation: { label: "prescribes", class: { kind: "sense" } },
     direction: "forward",
     from,
@@ -248,5 +249,143 @@ describe("recall paths", () => {
     const written = encoded(frame).get("premise") as CborMap;
     expect(written.get("unknown")).toBe(5);
     expect(decodeRecallResponse(encodeRecallResponse(frame)).premise).toEqual(premise);
+  });
+  it("a path edge names the claim or the projected relation it crossed", () => {
+    const role = (slot: string): CborMap => new Map([["slot", slot]]);
+    const relation = new Map([
+      [
+        "assertion_relation",
+        new Map<string, unknown>([
+          ["relation_id", new Uint8Array(16).fill(0x3c)],
+          ["from_role", role("subject")],
+          ["to_role", role("object")],
+          ["time", new Map([["unknown", new Map([["axis", "occurred"]])]])],
+        ]),
+      ],
+    ]);
+    const frame = encoded(frameWith([complete]));
+    const edges = pathsOf(frame)[0]!.get("edges") as CborMap[];
+    edges[0]!.set("evidence", relation);
+    const decoded = decodeRecallResponse(toCbor(frame));
+    const projected = decoded.paths[0]!.edges[0]!.evidence;
+    expect(projected).toEqual({
+      kind: "assertion_relation",
+      relationId: new Uint8Array(16).fill(0x3c),
+      fromRole: { slot: "subject" },
+      toRole: { slot: "object" },
+      time: { kind: "unknown", axis: "occurred" },
+    });
+    expect(decoded.paths[0]!.edges[1]!.evidence).toEqual({
+      kind: "claim",
+      statementId: new Uint8Array(16).fill(0x5a),
+    });
+    expect(encodeRecallResponse(decoded)).toEqual(toCbor(frame));
+  });
+
+  it("a path edge with a bare statement instead of evidence is refused", () => {
+    const frame = encoded(frameWith([complete]));
+    const edge0 = (pathsOf(frame)[0]!.get("edges") as CborMap[])[0]!;
+    const claim = (edge0.get("evidence") as CborMap).get("claim") as CborMap;
+    edge0.delete("evidence");
+    edge0.set("statement", claim.get("statement_id"));
+    expect(() => decodeRecallResponse(toCbor(frame))).toThrow(/statement/);
+  });
+
+  const projectedSlots: GenericRelationSlot[] = [
+    "object",
+    "recipient",
+    "participant",
+    "destination",
+    "location",
+    "origin",
+    "subject",
+    "content",
+    "about",
+    "time",
+    "reason",
+    "manner",
+    "condition",
+    "quantity",
+  ];
+  it.each(projectedSlots)("a projected relation end decodes the %s slot", (slot) => {
+    const stated = new Map([
+      [
+        "stated",
+        new Map<string, unknown>([
+          ["axis", "valid"],
+          [
+            "bounds",
+            new Map<string, unknown>([
+              ["start", new Map([["known", new Map([["Instant", 10]])]])],
+              ["end", "open"],
+            ]),
+          ],
+          ["precision", "Day"],
+          ["approximate", true],
+          ["anchor", new Map([["source_recorded", null]])],
+        ]),
+      ],
+    ]);
+    const frame = encoded(frameWith([complete]));
+    const edges = pathsOf(frame)[0]!.get("edges") as CborMap[];
+    edges[0]!.set(
+      "evidence",
+      new Map([
+        [
+          "assertion_relation",
+          new Map<string, unknown>([
+            ["relation_id", new Uint8Array(16).fill(0x3c)],
+            ["from_role", new Map([["slot", slot]])],
+            [
+              "to_role",
+              new Map([
+                ["slot", "qualifier"],
+                ["name", "dosage"],
+              ]),
+            ],
+            ["time", stated],
+          ]),
+        ],
+      ]),
+    );
+    const decoded = decodeRecallResponse(toCbor(frame));
+    expect(decoded.paths[0]!.edges[0]!.evidence).toEqual({
+      kind: "assertion_relation",
+      relationId: new Uint8Array(16).fill(0x3c),
+      fromRole: { slot },
+      toRole: { slot: "qualifier", name: "dosage" },
+      time: {
+        kind: "stated",
+        axis: "valid",
+        bounds: {
+          start: { kind: "known", point: { kind: "instant", nanos: 10n } },
+          end: { kind: "open" },
+        },
+        precision: "Day",
+        approximate: true,
+        anchor: { kind: "source_recorded", point: null },
+      },
+    });
+    expect(encodeRecallResponse(decoded)).toEqual(toCbor(frame));
+  });
+
+  it("an unknown relation slot is refused", () => {
+    const frame = encoded(frameWith([complete]));
+    const edges = pathsOf(frame)[0]!.get("edges") as CborMap[];
+    edges[0]!.set(
+      "evidence",
+      new Map([
+        [
+          "assertion_relation",
+          new Map<string, unknown>([
+            ["relation_id", new Uint8Array(16).fill(0x3c)],
+            ["from_role", new Map([["slot", "instrument"]])],
+            ["to_role", new Map([["slot", "object"]])],
+            ["time", new Map([["unknown", new Map([["axis", "occurred"]])]])],
+          ]),
+        ],
+      ]),
+    );
+    refuses(frame);
   });
 });

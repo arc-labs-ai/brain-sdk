@@ -6338,6 +6338,149 @@ export interface ClaimSources {
   first: ClaimSource[];
 }
 
+/** The clock a projected assertion interval applies to. */
+const assertionTimeAxes = ["occurred", "valid", "recorded"] as const;
+export type AssertionTimeAxis = (typeof assertionTimeAxes)[number];
+
+/** The inclusive lower and exclusive upper bounds of a projected interval. */
+export interface AssertionTimeBounds {
+  start: AssertionTimeBound;
+  end: AssertionTimeBound;
+}
+
+/** What positions a projected interval on its clock: nothing (`absolute`),
+ * the source's creation or record time when known, or another assertion of
+ * the same memory by ordinal. */
+export type ProjectedTimeAnchor =
+  | { kind: "absolute" }
+  | { kind: "source_created" | "source_recorded"; point: TimePoint | null }
+  | { kind: "assertion"; ordinal: number; relation: AnchorRelation };
+
+/** An assertion's time on one clock: unknown, or a stated interval. */
+export type ProjectedAssertionTime =
+  | { kind: "unknown"; axis: AssertionTimeAxis }
+  | {
+      kind: "stated";
+      axis: AssertionTimeAxis;
+      bounds: AssertionTimeBounds;
+      precision: TimePrecision;
+      approximate: boolean;
+      anchor: ProjectedTimeAnchor;
+    };
+
+/** The interval one supporting assertion states, and where its source cites it. */
+export interface CitedAssertionTime {
+  assertionId: AssertionId;
+  /** The half-open byte range of the assertion in its source text. */
+  citation: Span;
+  time: ProjectedAssertionTime;
+  recordedAtUnixNanos: bigint;
+}
+
+function encodeProjectedTimeAnchor(anchor: ProjectedTimeAnchor): unknown {
+  switch (anchor.kind) {
+    case "absolute":
+      return "absolute";
+    case "source_created":
+    case "source_recorded":
+      return tagged(anchor.kind, encodeNullable(anchor.point, encodeTimePoint));
+    case "assertion":
+      return tagged(
+        "assertion",
+        new Map<string, unknown>([
+          ["ordinal", anchor.ordinal],
+          ["relation", anchor.relation],
+        ]),
+      );
+  }
+}
+
+function decodeProjectedTimeAnchor(value: unknown): ProjectedTimeAnchor {
+  if (value === "absolute") return { kind: "absolute" };
+  const [kind, raw] = asTagged(value);
+  switch (kind) {
+    case "source_created":
+    case "source_recorded":
+      return { kind, point: asOpt(raw, decodeTimePoint) };
+    case "assertion": {
+      const m = closedMap(raw, ["ordinal", "relation"]);
+      return {
+        kind: "assertion",
+        ordinal: asU32(field(m, "ordinal")),
+        relation: asTextEnum(field(m, "relation"), anchorRelations),
+      };
+    }
+    default:
+      throw new CborError(`unknown time anchor: ${kind}`);
+  }
+}
+
+function encodeProjectedAssertionTime(time: ProjectedAssertionTime): Map<string, unknown> {
+  if (time.kind === "unknown") return tagged("unknown", new Map([["axis", time.axis]]));
+  return tagged(
+    "stated",
+    new Map<string, unknown>([
+      ["axis", time.axis],
+      [
+        "bounds",
+        new Map<string, unknown>([
+          ["start", encodeAssertionTimeBound(time.bounds.start)],
+          ["end", encodeAssertionTimeBound(time.bounds.end)],
+        ]),
+      ],
+      ["precision", time.precision],
+      ["approximate", time.approximate],
+      ["anchor", encodeProjectedTimeAnchor(time.anchor)],
+    ]),
+  );
+}
+
+function decodeProjectedAssertionTime(value: unknown): ProjectedAssertionTime {
+  const [kind, raw] = asTagged(value);
+  switch (kind) {
+    case "unknown": {
+      const m = closedMap(raw, ["axis"]);
+      return { kind, axis: asTextEnum(field(m, "axis"), assertionTimeAxes) };
+    }
+    case "stated": {
+      const m = closedMap(raw, ["axis", "bounds", "precision", "approximate", "anchor"]);
+      const bounds = closedMap(field(m, "bounds"), ["start", "end"]);
+      return {
+        kind,
+        axis: asTextEnum(field(m, "axis"), assertionTimeAxes),
+        bounds: {
+          start: decodeAssertionTimeBound(field(bounds, "start")),
+          end: decodeAssertionTimeBound(field(bounds, "end")),
+        },
+        precision: asTextEnum(field(m, "precision"), timePrecisions),
+        approximate: asBool(field(m, "approximate")),
+        anchor: decodeProjectedTimeAnchor(field(m, "anchor")),
+      };
+    }
+    default:
+      throw new CborError(`unknown assertion time: ${kind}`);
+  }
+}
+
+function encodeCitedAssertionTime(cited: CitedAssertionTime): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["assertion_id", encodeAssertionId(cited.assertionId)],
+    ["citation", encodeSpan(cited.citation)],
+    ["time", encodeProjectedAssertionTime(cited.time)],
+    ["recorded_at_unix_nanos", cited.recordedAtUnixNanos],
+  ]);
+}
+
+function decodeCitedAssertionTime(value: unknown): CitedAssertionTime {
+  const m = closedMap(value, ["assertion_id", "citation", "time", "recorded_at_unix_nanos"]);
+  return {
+    assertionId: decodeAssertionId(field(m, "assertion_id")),
+    citation: decodeSpan(field(m, "citation")),
+    time: decodeProjectedAssertionTime(field(m, "time")),
+    recordedAtUnixNanos: asU64(field(m, "recorded_at_unix_nanos")),
+  };
+}
+
 /** One claim a recalled memory evidences, attributed to its holder. */
 export interface HitClaim {
   /** The entity the claim is about or that holds the value; `null` when the
@@ -6354,6 +6497,10 @@ export interface HitClaim {
   kind: ClaimKind;
   /** Absolute event time when the claim states one. */
   eventAtUnixNanos: bigint | null;
+  /** Time and precision of the source assertions that support this claim, at
+   * most {@link MAX_LISTED_CLAIM_SOURCES}; absent from the wire map when
+   * absent here. */
+  assertionTimes?: CitedAssertionTime[];
   currency: ClaimCurrency;
   sources: ClaimSources;
 }
@@ -6562,6 +6709,9 @@ function encodeHitClaim(c: HitClaim): Map<string, unknown> {
     ["modality", c.modality],
     ["kind", c.kind],
     ["event_at_unix_nanos", c.eventAtUnixNanos],
+    ...optionalField("assertion_times", c.assertionTimes, (times) =>
+      times.map(encodeCitedAssertionTime),
+    ),
     ["currency", c.currency],
     [
       "sources",
@@ -6583,10 +6733,14 @@ function decodeHitClaim(value: unknown): HitClaim {
     "modality",
     "kind",
     "event_at_unix_nanos",
+    "assertion_times",
     "currency",
     "sources",
   ]);
   const relation = closedMap(field(m, "relation"), ["label", "class"]);
+  const assertionTimes = asOpt(m.get("assertion_times"), (rows) =>
+    cappedArray(rows, MAX_LISTED_CLAIM_SOURCES).map(decodeCitedAssertionTime),
+  );
   return {
     holder: asOpt(field(m, "holder"), decodeEntityRef),
     subjectText: asStr(field(m, "subject_text")),
@@ -6599,6 +6753,7 @@ function decodeHitClaim(value: unknown): HitClaim {
     modality: asTextEnum(field(m, "modality"), assertionModalities),
     kind: asTextEnum(field(m, "kind"), assertionKinds),
     eventAtUnixNanos: asOpt(field(m, "event_at_unix_nanos"), asU64),
+    ...(assertionTimes === null ? {} : { assertionTimes }),
     currency: asTextEnum(field(m, "currency"), claimCurrencies),
     sources: decodeClaimSources(field(m, "sources")),
   };
@@ -6808,10 +6963,25 @@ export interface PathMemoryWire {
   quote: string | null;
 }
 
-/** One claim a path crossed. */
+/** A relation an assertion projects: its identity, the roles of the edge's
+ * two ends, and the assertion's time. */
+export interface AssertionPathEdgeWire {
+  /** 16-byte relation id (CBOR byte string). */
+  relationId: WireUuid;
+  fromRole: RelationRole;
+  toRole: RelationRole;
+  time: ProjectedAssertionTime;
+}
+
+/** The stored row a path edge crossed, with its temporal evidence: a stored
+ * claim by its 16-byte statement id, or a relation an assertion projects. */
+export type PathEdgeEvidenceWire =
+  | { kind: "claim"; statementId: WireUuid }
+  | ({ kind: "assertion_relation" } & AssertionPathEdgeWire);
+
+/** One relation or terminal claim a path crossed. */
 export interface PathEdgeWire {
-  /** 16-byte statement id (CBOR byte string). */
-  statement: WireUuid;
+  evidence: PathEdgeEvidenceWire;
   relation: ClaimRelation;
   direction: PathDirectionWire;
   from: EntityRef;
@@ -6869,7 +7039,7 @@ function encodePathView(p: PathView): Map<string, unknown> {
       p.edges.map(
         (e) =>
           new Map<string, unknown>([
-            ["statement", e.statement],
+            ["evidence", encodePathEdgeEvidence(e.evidence)],
             ["relation", encodeClaimRelation(e.relation)],
             ["direction", e.direction],
             ["from", encodeEntityRef(e.from)],
@@ -6923,10 +7093,54 @@ function decodePathCompletion(value: unknown): PathCompletionWire {
   };
 }
 
+function encodeRelationRole(role: RelationRole): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["slot", role.slot],
+    ...optionalField("name", role.name, String),
+  ]);
+}
+
+function encodePathEdgeEvidence(evidence: PathEdgeEvidenceWire): Map<string, unknown> {
+  if (evidence.kind === "claim") {
+    return tagged("claim", new Map([["statement_id", evidence.statementId]]));
+  }
+  return tagged(
+    "assertion_relation",
+    new Map<string, unknown>([
+      ["relation_id", evidence.relationId],
+      ["from_role", encodeRelationRole(evidence.fromRole)],
+      ["to_role", encodeRelationRole(evidence.toRole)],
+      ["time", encodeProjectedAssertionTime(evidence.time)],
+    ]),
+  );
+}
+
+function decodePathEdgeEvidence(value: unknown): PathEdgeEvidenceWire {
+  const [kind, raw] = asTagged(value);
+  switch (kind) {
+    case "claim": {
+      const m = closedMap(raw, ["statement_id"]);
+      return { kind, statementId: asUuidBytes(field(m, "statement_id")) };
+    }
+    case "assertion_relation": {
+      const m = closedMap(raw, ["relation_id", "from_role", "to_role", "time"]);
+      return {
+        kind,
+        relationId: asUuidBytes(field(m, "relation_id")),
+        fromRole: decodeRelationRole(field(m, "from_role")),
+        toRole: decodeRelationRole(field(m, "to_role")),
+        time: decodeProjectedAssertionTime(field(m, "time")),
+      };
+    }
+    default:
+      throw new CborError(`unknown path edge evidence: ${kind}`);
+  }
+}
+
 function decodePathEdge(value: unknown): PathEdgeWire {
-  const m = closedMap(value, ["statement", "relation", "direction", "from", "to", "memories"]);
+  const m = closedMap(value, ["evidence", "relation", "direction", "from", "to", "memories"]);
   return {
-    statement: asUuidBytes(field(m, "statement")),
+    evidence: decodePathEdgeEvidence(field(m, "evidence")),
     relation: decodeClaimRelation(field(m, "relation")),
     direction: asTextEnum(field(m, "direction"), pathDirections),
     from: decodeEntityRef(field(m, "from")),
@@ -13668,6 +13882,14 @@ const genericRelationSlots = [
   "location",
   "origin",
   "qualifier",
+  "subject",
+  "content",
+  "about",
+  "time",
+  "reason",
+  "manner",
+  "condition",
+  "quantity",
 ] as const;
 export type GenericRelationSlot = (typeof genericRelationSlots)[number];
 
@@ -13719,15 +13941,7 @@ function encodeOpenRelationLabel(label: OpenRelationLabel): Map<string, unknown>
   return new Map<string, unknown>([
     ["text", label.text],
     ["definition", label.definition],
-    ...optionalField(
-      "role",
-      label.role,
-      (role) =>
-        new Map<string, unknown>([
-          ["slot", role.slot],
-          ...optionalField("name", role.name, String),
-        ]),
-    ),
+    ...optionalField("role", label.role, encodeRelationRole),
     ...optionalField("predicate", label.predicate, Number),
   ]);
 }

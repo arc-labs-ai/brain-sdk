@@ -3133,7 +3133,15 @@ export type GenericRelationSlot =
   | "destination"
   | "location"
   | "origin"
-  | "qualifier";
+  | "qualifier"
+  | "subject"
+  | "content"
+  | "about"
+  | "time"
+  | "reason"
+  | "manner"
+  | "condition"
+  | "quantity";
 
 /** The participant slot an edge's target fills and, when one names it, the
  * role's name. A `qualifier` role always carries its name. */

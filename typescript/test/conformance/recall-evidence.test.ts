@@ -10,6 +10,7 @@ import {
   type EntityRef,
   type HitClaim,
   MAX_HIT_CLAIMS,
+  MAX_LISTED_CLAIM_SOURCES,
   PremiseContradictionWire,
   PremiseExtractionWire,
   PremiseStateWire,
@@ -647,5 +648,176 @@ describe("recall evidence", () => {
     const frame = recallFrame();
     hit(frame).set("contributing_retrievers", [0, 42]);
     expect(decodeError(frame)).toContain("unknown enum discriminant: 42");
+  });
+  it("a hit claim carries the cited times of its supporting assertions", () => {
+    const assertionId = (ordinal: number): CborMap =>
+      new Map<string, unknown>([
+        ["memory_id", 1 << 16],
+        ["generation", 2],
+        ["ordinal", ordinal],
+      ]);
+    const stated = new Map([
+      [
+        "stated",
+        new Map<string, unknown>([
+          ["axis", "occurred"],
+          [
+            "bounds",
+            new Map<string, unknown>([
+              ["start", new Map([["known", new Map([["Instant", 10]])]])],
+              ["end", "open"],
+            ]),
+          ],
+          ["precision", "Day"],
+          ["approximate", false],
+          [
+            "anchor",
+            new Map([
+              [
+                "assertion",
+                new Map<string, unknown>([
+                  ["ordinal", 0],
+                  ["relation", "after"],
+                ]),
+              ],
+            ]),
+          ],
+        ]),
+      ],
+    ]);
+    const unknown = new Map([["unknown", new Map([["axis", "valid"]])]]);
+    const cited = (ordinal: number, time: CborMap): CborMap =>
+      new Map<string, unknown>([
+        ["assertion_id", assertionId(ordinal)],
+        [
+          "citation",
+          new Map([
+            ["start", 0],
+            ["end", 12],
+          ]),
+        ],
+        ["time", time],
+        ["recorded_at_unix_nanos", 99],
+      ]);
+    const frame = recallFrame();
+    hitClaim(frame).set("assertion_times", [cited(1, stated), cited(2, unknown)]);
+    const decoded = decodes(frame);
+    const times = decoded.memories[0]!.claims[0]!.assertionTimes;
+    expect(times).toHaveLength(2);
+    expect(times![0]!.assertionId.ordinal).toBe(1);
+    expect(times![0]!.citation).toEqual({ start: 0, end: 12 });
+    expect(times![0]!.recordedAtUnixNanos).toBe(99n);
+    expect(times![0]!.time).toEqual({
+      kind: "stated",
+      axis: "occurred",
+      bounds: {
+        start: { kind: "known", point: { kind: "instant", nanos: 10n } },
+        end: { kind: "open" },
+      },
+      precision: "Day",
+      approximate: false,
+      anchor: { kind: "assertion", ordinal: 0, relation: "after" },
+    });
+    expect(times![1]!.time).toEqual({ kind: "unknown", axis: "valid" });
+    const back = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
+    expect(toCbor(get(hitClaim(back), "assertion_times"))).toEqual(
+      toCbor(get(hitClaim(frame), "assertion_times")),
+    );
+  });
+
+  it("a hit claim without assertion times omits the key", () => {
+    const frame = recallFrame();
+    expect(hitClaim(frame).has("assertion_times")).toBe(false);
+    const decoded = decodes(frame);
+    expect(decoded.memories[0]!.claims[0]!).not.toHaveProperty("assertionTimes");
+    const back = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
+    expect(hitClaim(back).has("assertion_times")).toBe(false);
+  });
+
+  it.each([
+    ["absolute", "absolute"],
+    ["source_created unknown", new Map([["source_created", null]])],
+    ["source_created known", new Map([["source_created", new Map([["Instant", -5]])]])],
+    ["source_recorded known", new Map([["source_recorded", new Map([["Instant", 3]])]])],
+  ])("a projected time anchored %s round trips", (_name, anchor) => {
+    const frame = recallFrame();
+    hitClaim(frame).set("assertion_times", [
+      new Map<string, unknown>([
+        [
+          "assertion_id",
+          new Map<string, unknown>([
+            ["memory_id", 1 << 16],
+            ["generation", 2],
+            ["ordinal", 0],
+          ]),
+        ],
+        [
+          "citation",
+          new Map([
+            ["start", 0],
+            ["end", 4],
+          ]),
+        ],
+        [
+          "time",
+          new Map([
+            [
+              "stated",
+              new Map<string, unknown>([
+                ["axis", "recorded"],
+                [
+                  "bounds",
+                  new Map<string, unknown>([
+                    ["start", "unknown"],
+                    ["end", new Map([["uncertain", new Map([["Instant", 20]])]])],
+                  ]),
+                ],
+                ["precision", "Hour"],
+                ["approximate", true],
+                ["anchor", anchor],
+              ]),
+            ],
+          ]),
+        ],
+        ["recorded_at_unix_nanos", 1],
+      ]),
+    ]);
+    const decoded = decodes(frame);
+    const back = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
+    expect(toCbor(get(hitClaim(back), "assertion_times"))).toEqual(
+      toCbor(get(hitClaim(frame), "assertion_times")),
+    );
+  });
+
+  it("assertion times over the listed-source cap or with an unknown axis are refused", () => {
+    const row = (axis: string): CborMap =>
+      new Map<string, unknown>([
+        [
+          "assertion_id",
+          new Map<string, unknown>([
+            ["memory_id", 1 << 16],
+            ["generation", 2],
+            ["ordinal", 0],
+          ]),
+        ],
+        [
+          "citation",
+          new Map([
+            ["start", 0],
+            ["end", 4],
+          ]),
+        ],
+        ["time", new Map([["unknown", new Map([["axis", axis]])]])],
+        ["recorded_at_unix_nanos", 1],
+      ]);
+    const crowded = recallFrame();
+    hitClaim(crowded).set(
+      "assertion_times",
+      Array.from({ length: MAX_LISTED_CLAIM_SOURCES + 1 }, () => row("valid")),
+    );
+    expect(decodeError(crowded)).toContain("at most");
+    const unknownAxis = recallFrame();
+    hitClaim(unknownAxis).set("assertion_times", [row("imagined")]);
+    expect(decodeError(unknownAxis)).toContain("unknown text enum variant");
   });
 });
