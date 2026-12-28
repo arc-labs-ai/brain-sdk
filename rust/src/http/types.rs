@@ -6892,6 +6892,11 @@ http_object! {
         pub server_request_id: Option<crate::ServerRequestId>,
         pub receipt: Option<HttpReceipt>,
         pub settled: bool,
+        /// Every write is settled and no derivation stage has work queued or
+        /// in flight, consolidation and schema re-derivation included. Only
+        /// work started by a later write or schema change makes it false
+        /// again.
+        pub quiescent: bool,
         /// Canonical decimal string on the wire.
         #[serde(deserialize_with = "decimal_u64")]
         pub accepted_write_lsn: u64,
@@ -6913,10 +6918,17 @@ http_object! {
         pub statement_vectors_queued: u64,
         #[serde(deserialize_with = "SpaceStatus::statement_vectors_in_flight")]
         pub statement_vectors_in_flight: u64,
+        /// Memories queued for their similarity and temporal links.
+        #[serde(deserialize_with = "SpaceStatus::links_pending")]
+        pub links_pending: u64,
         #[serde(deserialize_with = "SpaceStatus::auto_edges_pending")]
         pub auto_edges_pending: u64,
         #[serde(deserialize_with = "SpaceStatus::temporal_edges_pending")]
         pub temporal_edges_pending: u64,
+        /// Memories queued for consolidation, including those a running pass
+        /// holds until it commits.
+        #[serde(deserialize_with = "SpaceStatus::consolidation_pending")]
+        pub consolidation_pending: u64,
         #[serde(deserialize_with = "SpaceStatus::failed_writes")]
         pub failed_writes: u64,
         #[serde(deserialize_with = "serde::Deserialize::deserialize")]
@@ -7101,8 +7113,10 @@ impl SpaceStatus {
         lexical_publication_pending,
         statement_vectors_queued,
         statement_vectors_in_flight,
+        links_pending,
         auto_edges_pending,
         temporal_edges_pending,
+        consolidation_pending,
         failed_writes,
         processing_lag,
         processing_lag_budget,

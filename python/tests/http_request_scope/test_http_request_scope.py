@@ -259,8 +259,10 @@ def status_counts() -> dict[str, int]:
         "lexical_publication_pending": 4,
         "statement_vectors_queued": 5,
         "statement_vectors_in_flight": 6,
+        "links_pending": 10,
         "auto_edges_pending": 7,
         "temporal_edges_pending": 0,
+        "consolidation_pending": 11,
         "failed_writes": 1,
         "embedding_pending": 8,
         "processing_lag": 9,
@@ -281,6 +283,7 @@ def status_reply(status_counts: dict[str, int]) -> dict:
         "accepted_write_lsn": "9007199254740994",
         "settled_through_lsn": "9007199254740992",
         "settled": False,
+        "quiescent": False,
         "first_failure": failure,
         "latest_failure": failure,
         "schema_rederivation": {

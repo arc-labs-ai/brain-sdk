@@ -5427,6 +5427,10 @@ class SpaceStatus(HttpMetadata):
     accepted_write_lsn: int
     settled_through_lsn: int
     settled: bool
+    #: Every write is settled and no derivation stage has work queued or in
+    #: flight, consolidation and schema re-derivation included. Only work started
+    #: by a later write or schema change makes it false again.
+    quiescent: bool
     #: Writes whose memory still waits for its embedding.
     embedding_pending: int
     extraction_pending: int
@@ -5435,8 +5439,13 @@ class SpaceStatus(HttpMetadata):
     lexical_publication_pending: int
     statement_vectors_queued: int
     statement_vectors_in_flight: int
+    #: Memories queued for their similarity and temporal links.
+    links_pending: int
     auto_edges_pending: int
     temporal_edges_pending: int
+    #: Memories queued for consolidation, including those a running pass holds
+    #: until it commits.
+    consolidation_pending: int
     failed_writes: int
     first_failure: SpaceStatusFailure | None
     latest_failure: SpaceStatusFailure | None
@@ -5452,6 +5461,9 @@ class SpaceStatus(HttpMetadata):
         settled = d["settled"]
         if type(settled) is not bool:
             raise ValueError("settled must be a boolean")
+        quiescent = d["quiescent"]
+        if type(quiescent) is not bool:
+            raise ValueError("quiescent must be a boolean")
         first = d["first_failure"]
         latest = d["latest_failure"]
         return cls(
@@ -5459,6 +5471,7 @@ class SpaceStatus(HttpMetadata):
             accepted_write_lsn=_decimal_uint(d["accepted_write_lsn"], "accepted_write_lsn"),
             settled_through_lsn=_decimal_uint(d["settled_through_lsn"], "settled_through_lsn"),
             settled=settled,
+            quiescent=quiescent,
             embedding_pending=_status_count(d["embedding_pending"], "embedding_pending"),
             extraction_pending=_status_count(d["extraction_pending"], "extraction_pending"),
             entity_resolution_pending=_status_count(
@@ -5476,9 +5489,13 @@ class SpaceStatus(HttpMetadata):
             statement_vectors_in_flight=_status_count(
                 d["statement_vectors_in_flight"], "statement_vectors_in_flight"
             ),
+            links_pending=_status_count(d["links_pending"], "links_pending"),
             auto_edges_pending=_status_count(d["auto_edges_pending"], "auto_edges_pending"),
             temporal_edges_pending=_status_count(
                 d["temporal_edges_pending"], "temporal_edges_pending"
+            ),
+            consolidation_pending=_status_count(
+                d["consolidation_pending"], "consolidation_pending"
             ),
             failed_writes=_status_count(d["failed_writes"], "failed_writes"),
             first_failure=None if first is None else SpaceStatusFailure.from_dict(first),

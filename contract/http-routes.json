@@ -9068,6 +9068,11 @@
      "shape": "bool"
     },
     {
+     "name": "quiescent",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
      "name": "embedding_pending",
      "serde": {},
      "shape": "int"
@@ -9103,12 +9108,22 @@
      "shape": "int"
     },
     {
+     "name": "links_pending",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "auto_edges_pending",
      "serde": {},
      "shape": "int"
     },
     {
      "name": "temporal_edges_pending",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "consolidation_pending",
      "serde": {},
      "shape": "int"
     },
@@ -10790,6 +10805,9 @@
     },
     {
      "name": "LimitExceeded"
+    },
+    {
+     "name": "Declined"
     }
    ]
   },

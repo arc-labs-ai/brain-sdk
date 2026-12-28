@@ -52,10 +52,10 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         lexical_publication_pending: 0,
         statement_vectors_queued: 0,
         statement_vectors_in_flight: 0,
-        links_pending: 0,
+        links_pending: 3,
         auto_edges_pending: 0,
         temporal_edges_pending: 0,
-        consolidation_pending: 0,
+        consolidation_pending: 5,
         failed_writes: u64::from(failed),
         first_failure: failure.clone(),
         latest_failure: failure,
@@ -75,13 +75,9 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
 }
 
 /// Reshapes a status body into brain-edge's JSON: write LSNs are decimal
-/// strings, counts stay numbers, failure stage and cause are snake_case names,
-/// and the native-only quiescence and backlog counters are absent.
+/// strings, counts stay numbers, and failure stage and cause are snake_case
+/// names.
 fn edge_status_json(body: &mut serde_json::Value) {
-    let fields = body.as_object_mut().expect("status body is an object");
-    for key in ["quiescent", "links_pending", "consolidation_pending"] {
-        fields.remove(key);
-    }
     for key in ["accepted_write_lsn", "settled_through_lsn"] {
         stringify_lsn(&mut body[key]);
     }
@@ -419,6 +415,8 @@ async fn status_wait_contract_http() {
                 assert_eq!(value.accepted_write_lsn, u64::MAX);
                 assert_eq!(value.settled_through_lsn, TARGET);
                 assert!(!value.settled);
+                assert!(!value.quiescent);
+                assert_eq!((value.links_pending, value.consolidation_pending), (3, 5));
                 let expected = snapshot(2, false).schema_rederivation;
                 assert_eq!(
                     value.schema_rederivation,

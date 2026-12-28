@@ -2748,6 +2748,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
 async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
     let body = serde_json::json!({
         "settled": false,
+        "quiescent": false,
         "accepted_write_lsn": "18446744073709551615",
         "settled_through_lsn": "9007199254740993",
         "embedding_pending": 10,
@@ -2757,8 +2758,10 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "lexical_publication_pending": 4,
         "statement_vectors_queued": 5,
         "statement_vectors_in_flight": 6,
+        "links_pending": 12,
         "auto_edges_pending": 7,
         "temporal_edges_pending": 8,
+        "consolidation_pending": 13,
         "failed_writes": 9,
         "processing_lag": 11,
         "processing_lag_budget": 1_000_000,
@@ -2797,9 +2800,12 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
             status.embedding_pending,
             status.processing_lag,
             status.processing_lag_budget,
+            status.links_pending,
+            status.consolidation_pending,
         ],
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1_000_000]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1_000_000, 12, 13]
     );
+    assert!(!status.quiescent);
     assert_eq!(status.accepted_write_lsn, u64::MAX);
     assert_eq!(status.settled_through_lsn, 9_007_199_254_740_993);
     let first = status.first_failure.expect("first failure");
@@ -2832,6 +2838,8 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "embedding_pending",
         "processing_lag",
         "processing_lag_budget",
+        "links_pending",
+        "consolidation_pending",
     ] {
         let mut invalid = body.clone();
         invalid[field] = serde_json::Value::String(body[field].to_string());
@@ -2994,6 +3002,7 @@ async fn memories_http_space_state_counts() {
 async fn write_assertion_contract_status_keeps_idle_complete_and_exact_counters() {
     let mut snapshot = json!({
         "settled": true,
+        "quiescent": true,
         "accepted_write_lsn": "43",
         "settled_through_lsn": "43",
         "extraction_pending": 0,
@@ -3002,8 +3011,10 @@ async fn write_assertion_contract_status_keeps_idle_complete_and_exact_counters(
         "lexical_publication_pending": 0,
         "statement_vectors_queued": 0,
         "statement_vectors_in_flight": 0,
+        "links_pending": 0,
         "auto_edges_pending": 0,
         "temporal_edges_pending": 0,
+        "consolidation_pending": 0,
         "failed_writes": 0,
         "embedding_pending": 0,
         "processing_lag": 0,

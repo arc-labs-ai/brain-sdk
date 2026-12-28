@@ -4,11 +4,11 @@ Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 The committed revision reproduces these bytes.
 
-commit: 37851a8e429973ebe128f0c0a85a665f0549b84d
+commit: 8899d818465aa9f0f96d6f649713c2b3a54a1676
 date: 2026-12-29
-http-routes.json sha256: 20d59ba01a2574b0a7204d82990e68c1dc4216b0a3c4692699c92f91d9653b21
-tools/http_manifest.py sha256: e4792f8e11637ad8aca98707f1dad4f22c69fd28dd2df65bb7425f3703ff38f8
-tools/http_borrowed_wire.json sha256: 25c84dbf6c22f6f08e0d7467d7e3fd7c3abfa8d74d7c85ab672d322f3384dbed
+http-routes.json sha256: 2225d947565238df3b7aae762a3d335758ecbd9f181c96b62b0cdb8567c00a61
+tools/http_manifest.py sha256: 9e90c7b0e2d5657ccac8499c43c0071eb9c11b036c9d4d0cd86d0b74548c0c32
+tools/http_borrowed_wire.json sha256: ca6176b427588fea55288b972e365b741941cd3aebb48bfe23eac60679ede173
 
 The borrowed native declarations are compared against the SDK Rust wire
 types, which conformance/protocol.json pins to Brain DB at

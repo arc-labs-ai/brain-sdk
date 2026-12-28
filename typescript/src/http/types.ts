@@ -4000,6 +4000,12 @@ export interface SpaceStatus extends HttpMetadata {
   acceptedWriteLsn: bigint;
   settledThroughLsn: bigint;
   settled: boolean;
+  /**
+   * Every write is settled and no derivation stage has work queued or in
+   * flight, consolidation and schema re-derivation included. Only work started
+   * by a later write or schema change makes it false again.
+   */
+  quiescent: boolean;
   /** Writes whose memory still waits for its embedding. */
   embeddingPending: number;
   extractionPending: number;
@@ -4008,8 +4014,12 @@ export interface SpaceStatus extends HttpMetadata {
   lexicalPublicationPending: number;
   statementVectorsQueued: number;
   statementVectorsInFlight: number;
+  /** Memories queued for their similarity and temporal links. */
+  linksPending: number;
   autoEdgesPending: number;
   temporalEdgesPending: number;
+  /** Memories queued for consolidation, including those a running pass holds until it commits. */
+  consolidationPending: number;
   failedWrites: number;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
@@ -4139,6 +4149,7 @@ function decodeSchemaRederivation(value: unknown): SchemaRederivationStatus {
 export function decodeSpaceStatus(value: unknown): SpaceStatus {
   const status = objectField(value, "spaceStatus");
   if (typeof status.settled !== "boolean") return invalidField("settled");
+  if (typeof status.quiescent !== "boolean") return invalidField("quiescent");
   assertSafeCount(status.embeddingPending, "embeddingPending");
   assertSafeCount(status.extractionPending, "extractionPending");
   assertSafeCount(status.entityResolutionPending, "entityResolutionPending");
@@ -4146,8 +4157,10 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
   assertSafeCount(status.lexicalPublicationPending, "lexicalPublicationPending");
   assertSafeCount(status.statementVectorsQueued, "statementVectorsQueued");
   assertSafeCount(status.statementVectorsInFlight, "statementVectorsInFlight");
+  assertSafeCount(status.linksPending, "linksPending");
   assertSafeCount(status.autoEdgesPending, "autoEdgesPending");
   assertSafeCount(status.temporalEdgesPending, "temporalEdgesPending");
+  assertSafeCount(status.consolidationPending, "consolidationPending");
   assertSafeCount(status.failedWrites, "failedWrites");
   assertSafeCount(status.processingLag, "processingLag");
   assertSafeCount(status.processingLagBudget, "processingLagBudget");
@@ -4156,6 +4169,7 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
     acceptedWriteLsn: decimalU64(status.acceptedWriteLsn, "acceptedWriteLsn"),
     settledThroughLsn: decimalU64(status.settledThroughLsn, "settledThroughLsn"),
     settled: status.settled,
+    quiescent: status.quiescent,
     embeddingPending: status.embeddingPending,
     extractionPending: status.extractionPending,
     entityResolutionPending: status.entityResolutionPending,
@@ -4163,8 +4177,10 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
     lexicalPublicationPending: status.lexicalPublicationPending,
     statementVectorsQueued: status.statementVectorsQueued,
     statementVectorsInFlight: status.statementVectorsInFlight,
+    linksPending: status.linksPending,
     autoEdgesPending: status.autoEdgesPending,
     temporalEdgesPending: status.temporalEdgesPending,
+    consolidationPending: status.consolidationPending,
     failedWrites: status.failedWrites,
     firstFailure: decodeFailure(status.firstFailure),
     latestFailure: decodeFailure(status.latestFailure),
