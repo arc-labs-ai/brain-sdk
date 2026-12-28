@@ -644,6 +644,152 @@
     }
    ]
   },
+  "CheckedAnswerWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "status"
+   },
+   "variants": [
+    {
+     "name": "Value",
+     "struct": [
+      {
+       "name": "row",
+       "serde": {},
+       "type": "CheckedRowWire"
+      }
+     ]
+    },
+    {
+     "name": "List",
+     "struct": [
+      {
+       "name": "rows",
+       "serde": {},
+       "type": "CheckedRowsWire"
+      }
+     ]
+    },
+    {
+     "name": "Count",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "u64"
+      },
+      {
+       "name": "sources",
+       "serde": {},
+       "type": "CheckedSourcesWire"
+      }
+     ]
+    },
+    {
+     "name": "Absent"
+    },
+    {
+     "name": "Ambiguous"
+    },
+    {
+     "name": "Incomplete",
+     "struct": [
+      {
+       "name": "reason",
+       "serde": {},
+       "type": "CheckedStopWire"
+      }
+     ]
+    }
+   ]
+  },
+  "CheckedStopWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unbound"
+    },
+    {
+     "name": "BindingBudget"
+    },
+    {
+     "name": "Unavailable"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "RowBudget"
+    },
+    {
+     "name": "WorkBudget"
+    },
+    {
+     "name": "FrontierBudget"
+    },
+    {
+     "name": "PageBudget"
+    },
+    {
+     "name": "SourceUnavailable"
+    },
+    {
+     "name": "UnsupportedProjection"
+    },
+    {
+     "name": "PremiseUnproven"
+    },
+    {
+     "name": "Execution"
+    }
+   ]
+  },
+  "CheckedValueWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "kind"
+   },
+   "variants": [
+    {
+     "name": "Claim",
+     "struct": [
+      {
+       "name": "value",
+       "serde": {},
+       "type": "ClaimValueWire"
+      }
+     ]
+    },
+    {
+     "name": "Boolean",
+     "struct": [
+      {
+       "name": "value",
+       "serde": {},
+       "type": "bool"
+      }
+     ]
+    },
+    {
+     "name": "Statement",
+     "struct": [
+      {
+       "name": "value",
+       "serde": {},
+       "type": "StatementObjectWire"
+      }
+     ]
+    }
+   ]
+  },
   "CitationCodec": {
    "encoding": "tagged",
    "repr": null,
@@ -2816,6 +2962,38 @@
     {
      "discriminant": 6,
      "name": "Qualifier"
+    },
+    {
+     "discriminant": 7,
+     "name": "Subject"
+    },
+    {
+     "discriminant": 8,
+     "name": "Content"
+    },
+    {
+     "discriminant": 9,
+     "name": "About"
+    },
+    {
+     "discriminant": 10,
+     "name": "Time"
+    },
+    {
+     "discriminant": 11,
+     "name": "Reason"
+    },
+    {
+     "discriminant": 12,
+     "name": "Manner"
+    },
+    {
+     "discriminant": 13,
+     "name": "Condition"
+    },
+    {
+     "discriminant": 14,
+     "name": "Quantity"
     }
    ]
   },
@@ -4382,6 +4560,9 @@
     },
     {
      "name": "Recommended"
+    },
+    {
+     "name": "Asked"
     }
    ]
   },
@@ -5444,6 +5625,31 @@
     },
     {
      "name": "Backward"
+    }
+   ]
+  },
+  "PathEdgeEvidenceWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Claim",
+     "struct": [
+      {
+       "name": "statement_id",
+       "serde": {
+        "with": "byte_array16"
+       },
+       "type": "[u8; 16]"
+      }
+     ]
+    },
+    {
+     "name": "AssertionRelation",
+     "payload": "Box<AssertionPathEdgeWire>"
     }
    ]
   },
@@ -6957,7 +7163,7 @@
      ]
     },
     {
-     "name": "Unresolved"
+     "name": "Generic"
     }
    ]
   },
@@ -8768,6 +8974,18 @@
     {
      "discriminant": 3,
      "name": "Passages"
+    },
+    {
+     "discriminant": 4,
+     "name": "Checked"
+    },
+    {
+     "discriminant": 5,
+     "name": "CheckedList"
+    },
+    {
+     "discriminant": 6,
+     "name": "CheckedCount"
     }
    ]
   },
@@ -9380,6 +9598,33 @@
    ],
    "serde": {}
   },
+  "AssertionPathEdgeWire": {
+   "fields": [
+    {
+     "name": "relation_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "from_role",
+     "serde": {},
+     "type": "RelationRole"
+    },
+    {
+     "name": "to_role",
+     "serde": {},
+     "type": "RelationRole"
+    },
+    {
+     "name": "time",
+     "serde": {},
+     "type": "ProjectedAssertionTime"
+    }
+   ],
+   "serde": {}
+  },
   "AssertionPredicateView": {
    "fields": [
     {
@@ -9762,6 +10007,48 @@
      "name": "vector_dim",
      "serde": {},
      "type": "u16"
+    }
+   ],
+   "serde": {}
+  },
+  "CheckedRowWire": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {},
+     "type": "CheckedValueWire"
+    },
+    {
+     "name": "sources",
+     "serde": {},
+     "type": "CheckedSourcesWire"
+    }
+   ],
+   "serde": {}
+  },
+  "CitedAssertionTime": {
+   "fields": [
+    {
+     "name": "assertion_id",
+     "serde": {
+      "with": "assertion_id"
+     },
+     "type": "AssertionId"
+    },
+    {
+     "name": "citation",
+     "serde": {},
+     "type": "Span"
+    },
+    {
+     "name": "time",
+     "serde": {},
+     "type": "ProjectedAssertionTime"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -13020,6 +13307,14 @@
      "type": "Option<u64>"
     },
     {
+     "name": "assertion_times",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Capped<CitedAssertionTime, MAX_LISTED_CLAIM_SOURCES>>"
+    },
+    {
      "name": "currency",
      "serde": {},
      "type": "ClaimCurrencyWire"
@@ -13560,12 +13855,20 @@
     {
      "name": "valid_from",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "valid_to",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<CitedAssertionTime>"
     },
     {
      "name": "state",
@@ -13718,12 +14021,20 @@
     {
      "name": "valid_from",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "valid_to",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<CitedAssertionTime>"
     },
     {
      "name": "superseded_by",
@@ -15779,6 +16090,13 @@
      "type": "Option<RelationRole>"
     },
     {
+     "name": "source_role",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RelationRole>"
+    },
+    {
      "name": "predicate",
      "serde": {
       "default": true,
@@ -15812,11 +16130,9 @@
   "PathEdgeWire": {
    "fields": [
     {
-     "name": "statement",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
+     "name": "evidence",
+     "serde": {},
+     "type": "PathEdgeEvidenceWire"
     },
     {
      "name": "relation",
@@ -17342,6 +17658,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<EventResultWire>"
+    },
+    {
+     "name": "checked_answer",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<CheckedAnswerWire>>"
     },
     {
      "name": "settled_through_lsn",
@@ -19202,6 +19526,14 @@
      "name": "sources",
      "serde": {},
      "type": "Vec<RelationSource>"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<CitedAssertionTime>"
     }
    ],
    "serde": {}
@@ -22304,17 +22636,25 @@
     {
      "name": "valid_from_unix_nanos",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "valid_to_unix_nanos",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "event_at_unix_nanos",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<CitedAssertionTime>"
     },
     {
      "name": "event_time",

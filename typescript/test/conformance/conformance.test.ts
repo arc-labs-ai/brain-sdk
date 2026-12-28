@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 
+import { BrainHttpClient, BrainHttpError } from "../../src/http/index.js";
 import { parseJsonWithBigInts } from "../../src/http/json.js";
 import {
   decodeRequest,
@@ -573,7 +574,7 @@ it("an assertion filler's reference record and an asked modality round-trip", ()
       label: "speaker",
       resolution: { basis: "declared", agent: "audience_group" },
     },
-    { span: null, label: "speaker_group", resolution: { basis: "unresolved" } },
+    { span: null, label: "speaker_group", resolution: { basis: "generic" } },
     {
       span: { start: 0, end: 5 },
       label: "named",
@@ -2419,4 +2420,218 @@ describe("Memories read wire", () => {
     });
     expect(decodeSubscriptionEvent(encodeSubscriptionEvent(decoded))).toEqual(decoded);
   });
+});
+
+const httpRecallEntity = {
+  id: "11111111-1111-1111-1111-111111111111",
+  name: "Ada",
+  kind: null,
+};
+const httpRecallValue = { type: "literal", text: "ready" };
+const httpClaimEvidence = {
+  type: "claim",
+  statement_id: "22222222-2222-2222-2222-222222222222",
+};
+const httpUnknownTime = { state: "unknown", axis: "recorded" };
+const httpCivilPoint = {
+  civil: { year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, nanosecond: 0 },
+};
+const httpStatedTime = {
+  state: "stated",
+  axis: "valid",
+  start: { known: { instant: "-9007199254740993" } },
+  end: { uncertain: httpCivilPoint },
+  precision: "unknown_within_range",
+  approximate: true,
+  anchor: { type: "absolute" },
+};
+const httpAssertionEvidence = {
+  type: "assertion_relation",
+  relation_id: "33333333-3333-3333-3333-333333333333",
+  from_role: { slot: "subject" },
+  to_role: { slot: "qualifier", name: "destination" },
+  time: httpStatedTime,
+};
+const httpCitedTime = {
+  assertion_id: { memory_id: "170", ordinal: 0, generation: "9007199254740993" },
+  citation: { start: 0, end: 5 },
+  time: httpUnknownTime,
+  recorded_at_unix_nanos: 17,
+};
+const httpCheckedRows = [
+  { value: { type: "claim", value: httpRecallValue }, sources: ["170"] },
+  { value: { type: "boolean", value: false }, sources: [] },
+  { value: { type: "statement", value: { kind: "memory", id: "170" } }, sources: ["170"] },
+];
+
+function httpRecallFixture(checkedAnswer: unknown, evidence: unknown[], assertionTimes: unknown) {
+  const relation = { class: "sense", label: "is ready" };
+  const response = JSON.stringify({
+    shape: "passages",
+    settled_through_lsn: "0",
+    accepted_write_lsn: "0",
+    checked_answer: checkedAnswer,
+    sets: [],
+    memories: [
+      {
+        ingested_at: "1",
+        exchange: [],
+        claims: [
+          {
+            holder: httpRecallEntity,
+            subject_text: "Ada",
+            relation,
+            value: httpRecallValue,
+            polarity: "positive",
+            modality: "actual",
+            kind: "state",
+            event_at_unix_nanos: null,
+            assertion_times: assertionTimes,
+            currency: "current",
+            sources: { count: 0, first: [] },
+          },
+        ],
+      },
+    ],
+    paths: [
+      {
+        anchor: { entity: httpRecallEntity },
+        edges: evidence.map((item) => ({
+          evidence: item,
+          relation,
+          direction: "forward",
+          from: httpRecallEntity,
+          to: httpRecallValue,
+          memories: [],
+        })),
+        answer: httpRecallValue,
+        completion: { state: "complete" },
+        truncated_steps: 0,
+      },
+    ],
+  });
+  return new BrainHttpClient({
+    apiKey: "brain_test-key",
+    fetch: async () => new Response(response, { headers: { "content-type": "application/json" } }),
+  }).recall({ query: "Ada" });
+}
+
+it("decodes HTTP recall evidence, assertion times and checked answers", async () => {
+  const result = await httpRecallFixture(
+    null,
+    [httpClaimEvidence, httpAssertionEvidence],
+    [
+      httpCitedTime,
+      {
+        ...httpCitedTime,
+        time: {
+          ...httpStatedTime,
+          start: "open",
+          end: "unknown",
+          anchor: { type: "source_created", at: null },
+        },
+      },
+      {
+        ...httpCitedTime,
+        time: {
+          ...httpStatedTime,
+          start: "unresolved",
+          anchor: { type: "source_recorded", at: { instant: "9007199254740993" } },
+        },
+      },
+    ],
+  );
+  expect(result.checkedAnswer).toBeNull();
+  expect(result.paths[0]?.edges.map((edge) => edge.evidence)).toEqual([
+    { type: "claim", statementId: httpClaimEvidence.statement_id },
+    {
+      type: "assertion_relation",
+      relationId: httpAssertionEvidence.relation_id,
+      fromRole: { slot: "subject" },
+      toRole: { slot: "qualifier", name: "destination" },
+      time: { ...httpStatedTime, start: { known: { instant: -9007199254740993n } } },
+    },
+  ]);
+  expect(result.memories[0]?.claims[0]?.assertionTimes).toEqual([
+    {
+      assertionId: { memoryId: "170", ordinal: 0, generation: 9007199254740993n },
+      citation: { start: 0, end: 5 },
+      time: httpUnknownTime,
+      recordedAtUnixNanos: 17n,
+    },
+    expect.objectContaining({
+      time: {
+        ...httpStatedTime,
+        start: "open",
+        end: "unknown",
+        anchor: { type: "source_created", at: null },
+      },
+    }),
+    expect.objectContaining({
+      time: {
+        ...httpStatedTime,
+        start: "unresolved",
+        anchor: { type: "source_recorded", at: { instant: 9007199254740993n } },
+      },
+    }),
+  ]);
+
+  const evidence = {
+    ...httpAssertionEvidence,
+    time: { ...httpStatedTime, anchor: { type: "assertion", ordinal: 2, relation: "before" } },
+  };
+  const count = { state: "count", count: "18446744073709551615", sources: ["170"] };
+  for (const [wire, expected] of [
+    [
+      { state: "value", row: httpCheckedRows[0] },
+      { state: "value", row: httpCheckedRows[0] },
+    ],
+    [
+      { state: "list", rows: httpCheckedRows },
+      { state: "list", rows: httpCheckedRows },
+    ],
+    [count, { ...count, count: 18446744073709551615n }],
+    [{ state: "absent" }, { state: "absent" }],
+    [{ state: "ambiguous" }, { state: "ambiguous" }],
+    [
+      { state: "incomplete", reason: "page_budget" },
+      { state: "incomplete", reason: "page_budget" },
+    ],
+  ]) {
+    const decoded = await httpRecallFixture(wire, [evidence], []);
+    expect(decoded.checkedAnswer).toEqual(expected);
+    expect(decoded.memories[0]?.claims[0]?.assertionTimes).toEqual([]);
+    expect(decoded.paths[0]?.edges[0]?.evidence).toMatchObject({
+      time: { anchor: evidence.time.anchor },
+    });
+  }
+});
+
+it("refuses malformed HTTP recall evidence, assertion times and checked answers", async () => {
+  for (const evidence of [
+    { type: "other" },
+    { ...httpAssertionEvidence, time: { ...httpStatedTime, state: "other" } },
+    { ...httpAssertionEvidence, time: { ...httpStatedTime, anchor: { type: "other" } } },
+  ]) {
+    await expect(httpRecallFixture(null, [evidence], [])).rejects.toBeInstanceOf(BrainHttpError);
+  }
+  await expect(
+    httpRecallFixture(null, [httpClaimEvidence], Array(4).fill(httpCitedTime)),
+  ).rejects.toBeInstanceOf(BrainHttpError);
+  await expect(httpRecallFixture(null, [httpClaimEvidence], undefined)).rejects.toBeInstanceOf(
+    BrainHttpError,
+  );
+  for (const answer of [
+    { state: "other" },
+    { state: "count", count: "18446744073709551616", sources: [] },
+    { state: "value", row: { value: { type: "other" }, sources: [] } },
+    { state: "value", row: { value: { type: "claim", value: { type: "unknown" } }, sources: [] } },
+  ]) {
+    await expect(httpRecallFixture(answer, [httpClaimEvidence], [])).rejects.toBeInstanceOf(
+      BrainHttpError,
+    );
+  }
+  await expect(
+    httpRecallFixture({ state: "incomplete", reason: "other" }, [httpClaimEvidence], []),
+  ).rejects.toBeInstanceOf(TypeError);
 });

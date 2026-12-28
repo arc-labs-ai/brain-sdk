@@ -324,12 +324,36 @@ function decodeCreatedAt(value: unknown): unknown {
   return { ...toCamelRecord(fields), value: decodeTimePoint(point, "createdAt.value") };
 }
 
-function decodeTimePoint(value: unknown, field: string): unknown {
+export function decodeTimePoint(value: unknown, field: string): unknown {
   const point = clockVariant(value, field);
-  return "civil" in point ? point : { instant: signedNanos(point.instant, `${field}.instant`) };
+  if ("instant" in point) return { instant: signedNanos(point.instant, `${field}.instant`) };
+  const civil = record(point.civil, field);
+  const { year, month, day, hour, minute, second, nanosecond } = civil;
+  if (
+    typeof year !== "number" ||
+    (year | 0) !== year ||
+    !isU32(month) ||
+    month < 1 ||
+    month > 12 ||
+    !isU32(day) ||
+    day < 1 ||
+    !isU32(hour) ||
+    hour >= 24 ||
+    !isU32(minute) ||
+    minute >= 60 ||
+    !isU32(second) ||
+    second >= 60 ||
+    !isU32(nanosecond) ||
+    nanosecond >= 1_000_000_000
+  )
+    return invalidField(field);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (day > days) return invalidField(field);
+  return { civil };
 }
 
-function decodeTimeBound(value: unknown): unknown {
+export function decodeTimeBound(value: unknown): unknown {
   if (value === "open" || value === "unknown" || value === "unresolved") return value;
   const bound = record(value, "time bound");
   if (Object.keys(bound).length !== 1) return invalidField("time bound");

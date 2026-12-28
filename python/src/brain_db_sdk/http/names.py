@@ -123,6 +123,23 @@ DeclaredAgent = Literal[
 #: individual.
 IdentityRule = Literal["short_form", "unknown"]
 RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
+AssertionTimeAxis = Literal["occurred", "valid", "recorded"]
+AssertionAnchorRelation = Literal["before", "after", "during", "starts", "ends", "until"]
+RecallCheckedStop = Literal[
+    "unbound",
+    "binding_budget",
+    "unavailable",
+    "deadline",
+    "row_budget",
+    "work_budget",
+    "frontier_budget",
+    "page_budget",
+    "source_unavailable",
+    "unsupported_projection",
+    "premise_unproven",
+    "execution",
+]
+
 RecallClaimKind = Literal["event", "state", "unknown"]
 RecallClaimCurrency = Literal["current", "ended", "superseded", "contested", "unknown"]
 RecallPropertyCardinality = Literal["one", "many", "unknown"]

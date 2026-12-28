@@ -3207,7 +3207,7 @@ export type AnchorRelation = (typeof anchorRelations)[number];
 
 export type AssertionTimeOffset = { kind: "exact" | "at_most"; value: string };
 
-export interface AssertionTimeAnchor {
+export interface AssertionTimeAnchorView {
   target: AssertionId;
   relation: AnchorRelation;
   offset: AssertionTimeOffset | null;
@@ -3220,7 +3220,7 @@ export interface AssertionTime {
   precision: TimePrecision;
   zone: TimeZone;
   approximate: boolean;
-  anchor: AssertionTimeAnchor | null;
+  anchor: AssertionTimeAnchorView | null;
   explanation?: AssertionTimeExplanation;
   /** How the time repeats, as a canonical RFC 5545 recurrence rule
    * (`FREQ=MONTHLY;BYDAY=1MO`). A repeating time names no single calendar
@@ -3262,7 +3262,7 @@ export interface PromotedTime {
   precision: TimePrecision;
   approximate: boolean;
   span: Span | null;
-  anchor: AssertionTimeAnchor | null;
+  anchor: AssertionTimeAnchorView | null;
   text?: string | null;
 }
 
@@ -3305,7 +3305,7 @@ function decodeAssertionId(value: unknown): AssertionId {
   return { memoryId, generation, ordinal: asU32(field(m, "ordinal")) };
 }
 
-function encodeAssertionTimeAnchor(value: AssertionTimeAnchor): Map<string, unknown> {
+function encodeAssertionTimeAnchorView(value: AssertionTimeAnchorView): Map<string, unknown> {
   return new Map<string, unknown>([
     ["target", encodeAssertionId(value.target)],
     ["relation", value.relation],
@@ -3313,7 +3313,7 @@ function encodeAssertionTimeAnchor(value: AssertionTimeAnchor): Map<string, unkn
   ]);
 }
 
-function decodeAssertionTimeAnchor(value: unknown): AssertionTimeAnchor {
+function decodeAssertionTimeAnchorView(value: unknown): AssertionTimeAnchorView {
   const m = closedMap(value, ["target", "relation", "offset"]);
   return {
     target: decodeAssertionId(field(m, "target")),
@@ -3333,7 +3333,7 @@ function encodeAssertionTime(value: AssertionTime): Map<string, unknown> {
     ["precision", value.precision],
     ["zone", encodeTimeZone(value.zone)],
     ["approximate", value.approximate],
-    ["anchor", encodeNullable(value.anchor, encodeAssertionTimeAnchor)],
+    ["anchor", encodeNullable(value.anchor, encodeAssertionTimeAnchorView)],
     ...optionalField(
       "explanation",
       value.explanation,
@@ -3376,7 +3376,7 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     precision: asTextEnum(field(m, "precision"), timePrecisions),
     zone: decodeTimeZone(field(m, "zone")),
     approximate: asBool(field(m, "approximate")),
-    anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchor),
+    anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchorView),
     ...(explanation === null ? {} : { explanation }),
     ...(rule === null ? {} : { rule }),
   };
@@ -3399,7 +3399,7 @@ function encodePromotedTime(value: PromotedTime): Map<string, unknown> {
     ["precision", value.precision],
     ["approximate", value.approximate],
     ["span", encodeNullable(value.span, encodeSpan)],
-    ["anchor", encodeNullable(value.anchor, encodeAssertionTimeAnchor)],
+    ["anchor", encodeNullable(value.anchor, encodeAssertionTimeAnchorView)],
     ...optionalField("text", value.text, (text) => text),
   ]);
 }
@@ -3420,7 +3420,7 @@ function decodePromotedTime(value: unknown): PromotedTime {
     precision: asTextEnum(field(m, "precision"), timePrecisions),
     approximate: asBool(field(m, "approximate")),
     span: asOpt(m.get("span"), decodeSpan),
-    anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchor),
+    anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchorView),
     text: asOpt(m.get("text"), asStr),
   };
 }
@@ -3447,6 +3447,7 @@ const modalities = [
   "planned",
   "scheduled",
   "hypothetical",
+  "asked",
   "permitted",
   "desired",
   "possible",
@@ -3626,7 +3627,7 @@ export type ReferenceResolutionView =
   | { basis: "declared"; agent: DeclaredAgentView }
   | { basis: "composer" }
   | { basis: "identity"; rule: IdentityRuleView }
-  | { basis: "unresolved" };
+  | { basis: "generic" };
 
 /** A filler's reference record: the cited words, their label, and how their
  * referent was decided. */
@@ -3955,7 +3956,7 @@ function decodeReferenceResolution(value: unknown): ReferenceResolutionView {
       return { basis, rule: asTextEnum(field(m, "rule"), identityRules) };
     }
     case "composer":
-    case "unresolved":
+    case "generic":
       closedMap(value, ["basis"]);
       return { basis };
     default:
@@ -4809,8 +4810,9 @@ export interface InspectStatement {
   kind: StatementKindWire;
   confidence: number;
   state: ClaimStateWire;
-  validFrom: bigint;
+  validFrom: bigint | null;
   validTo: bigint | null;
+  assertionTimes?: CitedAssertionTime[];
   supersededBy: WireUuid | null;
   templatedQuestions: string[];
 }
@@ -4827,6 +4829,9 @@ function encodeInspectStatement(p: InspectStatement): Map<string, unknown> {
   m.set("state", p.state);
   m.set("valid_from", p.validFrom);
   m.set("valid_to", p.validTo);
+  if (p.assertionTimes?.length) {
+    m.set("assertion_times", p.assertionTimes.map(encodeCitedAssertionTime));
+  }
   m.set("superseded_by", p.supersededBy);
   m.set("templated_questions", p.templatedQuestions);
   return m;
@@ -4844,6 +4849,7 @@ function decodeInspectStatement(value: unknown): InspectStatement {
     "state",
     "valid_from",
     "valid_to",
+    "assertion_times",
     "superseded_by",
     "templated_questions",
   ]);
@@ -4856,7 +4862,8 @@ function decodeInspectStatement(value: unknown): InspectStatement {
     kind: decodeStatementKind(field(m, "kind")),
     confidence: asFloat(field(m, "confidence")),
     state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
-    validFrom: asU64(field(m, "valid_from")),
+    validFrom: asOpt(m.get("valid_from"), asU64),
+    assertionTimes: decodeCitedAssertionTimes(m),
     validTo: asOpt(field(m, "valid_to"), asU64),
     supersededBy: asOpt(field(m, "superseded_by"), asUuidBytes),
     templatedQuestions: asArray(field(m, "templated_questions")).map(asStr),
@@ -4899,8 +4906,9 @@ export interface InspectRelation {
   subject: WireUuid;
   predicate: string;
   object: WireUuid;
-  validFrom: bigint;
+  validFrom: bigint | null;
   validTo: bigint | null;
+  assertionTimes?: CitedAssertionTime[];
   state: InspectRelationState;
   /** Whether the source affirms the relation or denies it. */
   polarity: AssertionPolarity;
@@ -4914,6 +4922,7 @@ function encodeInspectRelation(p: InspectRelation): Map<string, unknown> {
     ["object", p.object],
     ["valid_from", p.validFrom],
     ["valid_to", p.validTo],
+    ...encodeCitedAssertionTimes(p.assertionTimes),
     ["state", p.state],
     ["polarity", p.polarity],
   ]);
@@ -4927,6 +4936,7 @@ function decodeInspectRelation(value: unknown): InspectRelation {
     "object",
     "valid_from",
     "valid_to",
+    "assertion_times",
     "state",
     "polarity",
   ]);
@@ -4935,7 +4945,8 @@ function decodeInspectRelation(value: unknown): InspectRelation {
     subject: asUuidBytes(field(m, "subject")),
     predicate: asStr(field(m, "predicate")),
     object: asUuidBytes(field(m, "object")),
-    validFrom: asU64(field(m, "valid_from")),
+    validFrom: asOpt(m.get("valid_from"), asU64),
+    assertionTimes: decodeCitedAssertionTimes(m),
     validTo: asOpt(field(m, "valid_to"), asU64),
     state: decodeInspectRelationState(field(m, "state")),
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
@@ -6351,7 +6362,7 @@ export interface AssertionTimeBounds {
 /** What positions a projected interval on its clock: nothing (`absolute`),
  * the source's creation or record time when known, or another assertion of
  * the same memory by ordinal. */
-export type ProjectedTimeAnchor =
+export type AssertionTimeAnchor =
   | { kind: "absolute" }
   | { kind: "source_created" | "source_recorded"; point: TimePoint | null }
   | { kind: "assertion"; ordinal: number; relation: AnchorRelation };
@@ -6365,7 +6376,7 @@ export type ProjectedAssertionTime =
       bounds: AssertionTimeBounds;
       precision: TimePrecision;
       approximate: boolean;
-      anchor: ProjectedTimeAnchor;
+      anchor: AssertionTimeAnchor;
     };
 
 /** The interval one supporting assertion states, and where its source cites it. */
@@ -6377,7 +6388,7 @@ export interface CitedAssertionTime {
   recordedAtUnixNanos: bigint;
 }
 
-function encodeProjectedTimeAnchor(anchor: ProjectedTimeAnchor): unknown {
+function encodeAssertionTimeAnchor(anchor: AssertionTimeAnchor): unknown {
   switch (anchor.kind) {
     case "absolute":
       return "absolute";
@@ -6395,7 +6406,7 @@ function encodeProjectedTimeAnchor(anchor: ProjectedTimeAnchor): unknown {
   }
 }
 
-function decodeProjectedTimeAnchor(value: unknown): ProjectedTimeAnchor {
+function decodeAssertionTimeAnchor(value: unknown): AssertionTimeAnchor {
   if (value === "absolute") return { kind: "absolute" };
   const [kind, raw] = asTagged(value);
   switch (kind) {
@@ -6430,7 +6441,7 @@ function encodeProjectedAssertionTime(time: ProjectedAssertionTime): Map<string,
       ],
       ["precision", time.precision],
       ["approximate", time.approximate],
-      ["anchor", encodeProjectedTimeAnchor(time.anchor)],
+      ["anchor", encodeAssertionTimeAnchor(time.anchor)],
     ]),
   );
 }
@@ -6454,7 +6465,7 @@ function decodeProjectedAssertionTime(value: unknown): ProjectedAssertionTime {
         },
         precision: asTextEnum(field(m, "precision"), timePrecisions),
         approximate: asBool(field(m, "approximate")),
-        anchor: decodeProjectedTimeAnchor(field(m, "anchor")),
+        anchor: decodeAssertionTimeAnchor(field(m, "anchor")),
       };
     }
     default:
@@ -6480,8 +6491,18 @@ function decodeCitedAssertionTime(value: unknown): CitedAssertionTime {
     recordedAtUnixNanos: asU64(field(m, "recorded_at_unix_nanos")),
   };
 }
-
 /** One claim a recalled memory evidences, attributed to its holder. */
+function decodeCitedAssertionTimes(m: Map<string, unknown>): CitedAssertionTime[] {
+  return m.has("assertion_times")
+    ? asArray(m.get("assertion_times")).map(decodeCitedAssertionTime)
+    : [];
+}
+
+function encodeCitedAssertionTimes(times: CitedAssertionTime[] | undefined): [string, unknown][] {
+  return times?.length ? [["assertion_times", times.map(encodeCitedAssertionTime)]] : [];
+}
+
+
 export interface HitClaim {
   /** The entity the claim is about or that holds the value; `null` when the
    * subject is not a resolved entity. */
@@ -13605,9 +13626,10 @@ export interface StatementView {
   extractorId: number;
   extractedAtUnixNanos: bigint;
   schemaVersion: number;
-  validFromUnixNanos: bigint;
-  validToUnixNanos: bigint;
-  eventAtUnixNanos: bigint;
+  validFromUnixNanos: bigint | null;
+  validToUnixNanos: bigint | null;
+  eventAtUnixNanos: bigint | null;
+  assertionTimes?: CitedAssertionTime[];
   /** When an event happened as its source states it (`"T10:05"`,
    * `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an instant;
    * absent for a claim that is no event or states no time. */
@@ -13657,6 +13679,7 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["valid_from_unix_nanos", s.validFromUnixNanos],
     ["valid_to_unix_nanos", s.validToUnixNanos],
     ["event_at_unix_nanos", s.eventAtUnixNanos],
+    ...encodeCitedAssertionTimes(s.assertionTimes),
     ...optionalField("event_time", s.eventTime, (time) => time),
     ["version", s.version],
     ["superseded_by", s.supersededBy],
@@ -13688,9 +13711,10 @@ function decodeStatementView(value: unknown): StatementView {
     extractorId: asU32(field(m, "extractor_id")),
     extractedAtUnixNanos: asU64(field(m, "extracted_at_unix_nanos")),
     schemaVersion: asU32(field(m, "schema_version")),
-    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
-    eventAtUnixNanos: asU64(field(m, "event_at_unix_nanos")),
+    validFromUnixNanos: asOpt(m.get("valid_from_unix_nanos"), asU64),
+    validToUnixNanos: asOpt(m.get("valid_to_unix_nanos"), asU64),
+    eventAtUnixNanos: asOpt(m.get("event_at_unix_nanos"), asU64),
+    assertionTimes: decodeCitedAssertionTimes(m),
     ...(m.has("event_time") ? { eventTime: asOpt(m.get("event_time"), asStr) } : {}),
     version: asU32(field(m, "version")),
     supersededBy: asUuidBytes(field(m, "superseded_by")),
@@ -13871,6 +13895,8 @@ export interface OpenRelationLabel {
   /** The part the target entity plays in the assertion that projects the
    * edge; absent on an authored edge, whose target is the surface's object. */
   role?: RelationRole;
+  /** The source endpoint’s role when the edge projects an assertion. */
+  sourceRole?: RelationRole;
   /** The canonical predicate id the edge states; two projected edges between
    * the same endpoints stating the same predicate in the same role are one
    * relation. Absent on an authored edge. */
@@ -13922,6 +13948,7 @@ export interface RelationEvidence {
    * order: each assertion that projected the relation, or the memory alone
    * when no assertion did. */
   sources: RelationSource[];
+  assertionTimes?: CitedAssertionTime[];
 }
 
 /** What every relation read names a relation by: list rows, RELATION_GET,
@@ -13952,6 +13979,7 @@ function encodeOpenRelationLabel(label: OpenRelationLabel): Map<string, unknown>
     ["text", label.text],
     ["definition", label.definition],
     ...optionalField("role", label.role, encodeRelationRole),
+    ...optionalField("source_role", label.sourceRole, encodeRelationRole),
     ...optionalField("predicate", label.predicate, Number),
   ]);
 }
@@ -13976,6 +14004,7 @@ function encodeRelationIdentity(id: RelationIdentity): Map<string, unknown> {
               ]),
           ),
         ],
+        ...encodeCitedAssertionTimes(id.evidence.assertionTimes),
       ]),
     ],
   ]);
@@ -13990,11 +14019,13 @@ function decodeRelationRole(value: unknown): RelationRole {
 }
 
 function decodeOpenRelationLabel(value: unknown): OpenRelationLabel {
-  const m = closedMap(value, ["text", "definition", "role", "predicate"]);
+  const m = closedMap(value, ["text", "definition", "role", "source_role", "predicate"]);
+  const sourceRole = asOpt(m.get("source_role"), decodeRelationRole);
   return {
     text: asStr(field(m, "text")),
     definition: asStr(field(m, "definition")),
     ...(m.has("role") ? { role: decodeRelationRole(m.get("role")) } : {}),
+    ...(sourceRole === null ? {} : { sourceRole }),
     ...(m.has("predicate") ? { predicate: asU32(m.get("predicate")) } : {}),
   };
 }
@@ -14008,10 +14039,11 @@ function decodeRelationSource(value: unknown): RelationSource {
 }
 
 function decodeRelationEvidence(value: unknown): RelationEvidence {
-  const m = closedMap(value, ["count", "sources"]);
+  const m = closedMap(value, ["count", "sources", "assertion_times"]);
   return {
     count: asU32(field(m, "count")),
     sources: asArray(field(m, "sources")).map(decodeRelationSource),
+    assertionTimes: decodeCitedAssertionTimes(m),
   };
 }
 

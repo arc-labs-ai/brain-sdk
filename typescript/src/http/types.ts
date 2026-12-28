@@ -23,11 +23,20 @@ export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
 import {
   checkRelationQualifiers,
+  decodeTimeBound,
+  decodeTimePoint,
   isDecimalMemoryId,
   isJsonObject,
   isU32,
   decimalU64 as parseDecimalU64,
 } from "./json.js";
+import {
+  RECALL_ANCHOR_RELATION,
+  RECALL_CHECKED_STOP,
+  RECALL_RELATION_SLOT,
+  RECALL_TIME_AXIS,
+  RECALL_TIME_PRECISION,
+} from "./names.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
@@ -814,6 +823,32 @@ export interface RecallClaimSources {
   first: RecallClaimSource[];
 }
 
+export type RecallAssertionTimeAnchor =
+  | { type: "absolute" }
+  | { type: "source_created" | "source_recorded"; at: TimePoint | null }
+  | { type: "assertion"; ordinal: number; relation: TimeAnchor["relation"] };
+
+export type RecallAssertionTimeAxis = "occurred" | "valid" | "recorded";
+
+export type RecallAssertionTime =
+  | { state: "unknown"; axis: RecallAssertionTimeAxis }
+  | {
+      state: "stated";
+      axis: RecallAssertionTimeAxis;
+      start: TimeBound;
+      end: TimeBound;
+      precision: TimePrecision;
+      approximate: boolean;
+      anchor: RecallAssertionTimeAnchor;
+    };
+
+export interface RecallCitedAssertionTime {
+  assertionId: AssertionId;
+  citation: Span;
+  time: RecallAssertionTime;
+  recordedAtUnixNanos: bigint;
+}
+
 /** One claim a recalled memory evidences, attributed to its holder. */
 export interface RecallHitClaim {
   /** The entity the claim is about or that holds the value; `null` when the
@@ -830,6 +865,8 @@ export interface RecallHitClaim {
   kind: RecallClaimKind;
   /** The claim's absolute event time; `null` when it states none. */
   eventAtUnixNanos: bigint | null;
+  /** Up to three cited assertion times. */
+  assertionTimes: RecallCitedAssertionTime[];
   currency: RecallClaimCurrency;
   sources: RecallClaimSources;
 }
@@ -949,11 +986,20 @@ export interface RecallPathMemory {
   quote: string | null;
 }
 
-/** One claim a path crossed: `from` is the end the path entered at, `to` the
+export type RecallPathEdgeEvidence =
+  | { type: "claim"; statementId: string }
+  | {
+      type: "assertion_relation";
+      relationId: string;
+      fromRole: RelationRole;
+      toRole: RelationRole;
+      time: RecallAssertionTime;
+    };
+
+/** One relation a path crossed: `from` is the end the path entered at, `to` the
  * end it left by. */
 export interface RecallPathEdge {
-  /** The statement UUID. */
-  statement: string;
+  evidence: RecallPathEdgeEvidence;
   relation: RecallClaimRelation;
   /** `forward` when `from` is the claim's subject, `backward` when it is the
    * claim's object. */
@@ -1508,6 +1554,39 @@ export interface RecallTraceEmbed {
   semanticUnavailable: boolean;
 }
 
+export type RecallCheckedStop =
+  | "unbound"
+  | "binding_budget"
+  | "unavailable"
+  | "deadline"
+  | "row_budget"
+  | "work_budget"
+  | "frontier_budget"
+  | "page_budget"
+  | "source_unavailable"
+  | "unsupported_projection"
+  | "premise_unproven"
+  | "execution";
+
+export type RecallCheckedValue =
+  | { type: "claim"; value: Exclude<RecallClaimValue, { type: "unknown" }> }
+  | { type: "boolean"; value: boolean }
+  | { type: "statement"; value: StatementObject };
+
+export interface RecallCheckedRow {
+  value: RecallCheckedValue;
+  /** Decimal memory IDs in citation order. */
+  sources: string[];
+}
+
+export type RecallCheckedAnswer =
+  | { state: "value"; row: RecallCheckedRow }
+  | { state: "list"; rows: RecallCheckedRow[] }
+  | { state: "count"; count: bigint; sources: string[] }
+  | { state: "absent" }
+  | { state: "ambiguous" }
+  | { state: "incomplete"; reason: RecallCheckedStop };
+
 export interface RecallResult extends HttpMetadata {
   /**
    * The shape of the answer.
@@ -1552,6 +1631,7 @@ export interface RecallResult extends HttpMetadata {
    * at most six. Discovery lists complete paths before partial ones, each
    * group by descending score. */
   paths: RecallPath[];
+  checkedAnswer: RecallCheckedAnswer | null;
   /** The hex cursor for the next page of claims; absent on the last page.
    * Send it back as `claimsCursor`. */
   claimsNextCursor?: string;
@@ -1579,6 +1659,7 @@ export function decodeRecallResult(value: RecallResult): RecallResult {
   if (value.trace != null) checkRecallSpaceReads(value.trace.spaceReads);
   return {
     ...value,
+    checkedAnswer: decodeCheckedAnswer(wire.checkedAnswer),
     settledThroughLsn: decimalU64(wire.settledThroughLsn, "settledThroughLsn", invalidRecallField),
     acceptedWriteLsn: decimalU64(wire.acceptedWriteLsn, "acceptedWriteLsn", invalidRecallField),
   };
@@ -1586,6 +1667,199 @@ export function decodeRecallResult(value: RecallResult): RecallResult {
 
 function invalidRecallField(field: string): never {
   throw new BrainHttpError(0, "protocol", `invalid recall field: ${field}`);
+}
+
+function checkCheckedSources(sources: unknown): asserts sources is string[] {
+  if (!Array.isArray(sources) || !sources.every(isDecimalMemoryId)) {
+    invalidRecallField("checkedAnswer.sources");
+  }
+}
+
+function checkCheckedStatement(object: unknown): void {
+  const field = "checkedAnswer.row.value.statement";
+  if (!isJsonObject(object)) invalidRecallField(field);
+  switch (object.kind) {
+    case "entity":
+    case "statement":
+      if (typeof object.id !== "string") invalidRecallField(field);
+      return;
+    case "memory":
+      if (!isDecimalMemoryId(object.id)) invalidRecallField(field);
+      return;
+    case "value": {
+      if (!isJsonObject(object.value)) invalidRecallField(field);
+      const { type, value } = object.value;
+      switch (type) {
+        case "text":
+        case "blob":
+        case "time":
+          if (typeof value === "string") return;
+          break;
+        case "float":
+          if (typeof value === "number" && Number.isFinite(value)) return;
+          break;
+        case "bool":
+          if (typeof value === "boolean") return;
+          break;
+        case "unix_nanos":
+          if (typeof value === "bigint" && isU64(value)) return;
+          break;
+        case "integer":
+          if (typeof value === "bigint" && value >= -(1n << 63n) && value < 1n << 63n) return;
+          break;
+      }
+      break;
+    }
+  }
+  invalidRecallField(field);
+}
+
+function checkCheckedRow(row: unknown): asserts row is RecallCheckedRow {
+  const field = "checkedAnswer.row.value";
+  if (!isJsonObject(row) || !isJsonObject(row.value)) invalidRecallField(field);
+  checkCheckedSources(row.sources);
+  const { type, value } = row.value;
+  switch (type) {
+    case "claim":
+      checkClaimValue(value, field);
+      switch (value.type) {
+        case "entity":
+          return;
+        case "literal":
+          if (typeof value.text === "string") return;
+          break;
+        case "quantity":
+          if (
+            typeof value.value === "string" &&
+            (value.high === null || typeof value.high === "string") &&
+            (value.unit === null || typeof value.unit === "string")
+          )
+            return;
+          break;
+        case "time":
+          if (typeof value.stated === "string") return;
+          break;
+      }
+      break;
+    case "boolean":
+      if (typeof value === "boolean") return;
+      break;
+    case "statement":
+      checkCheckedStatement(value);
+      return;
+  }
+  invalidRecallField(field);
+}
+
+function decodeCheckedAnswer(answer: unknown): RecallCheckedAnswer | null {
+  if (answer === null) return null;
+  if (!isJsonObject(answer)) invalidRecallField("checkedAnswer");
+  switch (answer.state) {
+    case "value":
+      checkCheckedRow(answer.row);
+      return { state: "value", row: answer.row };
+    case "list":
+      if (!Array.isArray(answer.rows)) invalidRecallField("checkedAnswer.rows");
+      answer.rows.forEach(checkCheckedRow);
+      return { state: "list", rows: answer.rows };
+    case "count":
+      checkCheckedSources(answer.sources);
+      return {
+        state: "count",
+        count: decimalU64(answer.count, "checkedAnswer.count", invalidRecallField),
+        sources: answer.sources,
+      };
+    case "absent":
+    case "ambiguous":
+      return { state: answer.state };
+    case "incomplete":
+      return {
+        state: "incomplete",
+        reason: RECALL_CHECKED_STOP.decode(answer.reason) as RecallCheckedStop,
+      };
+    default:
+      return invalidRecallField("checkedAnswer.state");
+  }
+}
+
+function decodeRecallAssertionTime(time: unknown): RecallAssertionTime {
+  const field = "assertion time";
+  if (!isJsonObject(time)) invalidRecallField(field);
+  const axis = RECALL_TIME_AXIS.decode(time.axis) as RecallAssertionTime["axis"];
+  if (time.state === "unknown") return { state: "unknown", axis };
+  if (time.state !== "stated" || typeof time.approximate !== "boolean") invalidRecallField(field);
+  return {
+    state: "stated",
+    axis,
+    start: decodeTimeBound(time.start) as TimeBound,
+    end: decodeTimeBound(time.end) as TimeBound,
+    precision: RECALL_TIME_PRECISION.decode(time.precision) as TimePrecision,
+    approximate: time.approximate,
+    anchor: decodeRecallTimeAnchor(time.anchor),
+  };
+}
+
+function decodeRecallTimeAnchor(anchor: unknown): RecallAssertionTimeAnchor {
+  const field = "assertion time anchor";
+  if (!isJsonObject(anchor)) invalidRecallField(field);
+  switch (anchor.type) {
+    case "absolute":
+      return { type: "absolute" };
+    case "source_created":
+    case "source_recorded":
+      return {
+        type: anchor.type,
+        at: anchor.at === null ? null : (decodeTimePoint(anchor.at, field) as TimePoint),
+      };
+    case "assertion":
+      if (!isU32(anchor.ordinal)) invalidRecallField(field);
+      return {
+        type: "assertion",
+        ordinal: anchor.ordinal,
+        relation: RECALL_ANCHOR_RELATION.decode(anchor.relation) as TimeAnchor["relation"],
+      };
+    default:
+      return invalidRecallField(field);
+  }
+}
+
+function checkRecallRole(role: unknown): void {
+  if (
+    !isJsonObject(role) ||
+    (role.name !== undefined && typeof role.name !== "string") ||
+    (role.slot === "qualifier" && typeof role.name !== "string")
+  )
+    invalidRecallField("paths.edges.evidence.role");
+  RECALL_RELATION_SLOT.decode(role.slot);
+}
+
+function checkPathEvidence(evidence: RecallPathEdgeEvidence): void {
+  if (!isJsonObject(evidence)) invalidRecallField("paths.edges.evidence");
+  if (evidence.type === "claim" && typeof evidence.statementId === "string") return;
+  if (evidence.type !== "assertion_relation" || typeof evidence.relationId !== "string") {
+    invalidRecallField("paths.edges.evidence");
+  }
+  checkRecallRole(evidence.fromRole);
+  checkRecallRole(evidence.toRole);
+  evidence.time = decodeRecallAssertionTime(evidence.time);
+}
+
+function checkCitedAssertionTimes(times: unknown): void {
+  if (!Array.isArray(times) || times.length > 3) invalidRecallField("claims.assertionTimes");
+  for (const time of times) {
+    if (
+      !isJsonObject(time) ||
+      !isJsonObject(time.assertionId) ||
+      !isJsonObject(time.citation) ||
+      !isU32(time.citation.start) ||
+      !isU32(time.citation.end) ||
+      time.citation.start >= time.citation.end ||
+      typeof time.recordedAtUnixNanos !== "bigint" ||
+      !isU64(time.recordedAtUnixNanos)
+    )
+      invalidRecallField("claims.assertionTimes");
+    time.time = decodeRecallAssertionTime(time.time);
+  }
 }
 
 const UTF8 = new TextEncoder();
@@ -1604,7 +1878,7 @@ function checkEntityRef(entity: unknown, field: string): void {
 /** Refuse a claim value that is not an object, or an entity value whose ref
  * is malformed, whose classes are not a list of strings, or that carries more
  * classes than an entity value carries. */
-function checkClaimValue(value: unknown, field: string): void {
+function checkClaimValue(value: unknown, field: string): asserts value is Record<string, unknown> {
   if (!isJsonObject(value)) invalidRecallField(field);
   if (value.type === "entity") {
     checkEntityRef(value.entity, `${field}.entity`);
@@ -1628,6 +1902,7 @@ function checkHitClaim(claim: RecallHitClaim): void {
   checkRelationQualifiers(claim);
   if (typeof claim.relation?.label !== "string") invalidRecallField("claims.relation");
   checkClaimValue(claim.value, "claims.value");
+  checkCitedAssertionTimes(claim.assertionTimes);
   const sources = claim.sources;
   if (!isU32(sources?.count) || !Array.isArray(sources.first)) {
     invalidRecallField("claims.sources");
@@ -1849,8 +2124,8 @@ export function checkRecallPaths(paths: unknown): void {
     for (const edge of edges) {
       checkEntityRef(edge?.from, "paths.edges.from");
       checkClaimValue(edge.to, "paths.edges.to");
+      checkPathEvidence(edge.evidence);
       if (
-        typeof edge.statement !== "string" ||
         typeof edge.relation?.label !== "string" ||
         !Array.isArray(edge.memories) ||
         edge.memories.length > MAX_RECALL_EDGE_MEMORIES

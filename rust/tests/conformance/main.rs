@@ -3219,3 +3219,349 @@ fn a_quantity_names_how_its_amount_bounds_the_value() {
     let shared: AttributionBasis = from_cbor_bytes(&to_cbor_bytes(&"shared")).unwrap();
     assert_eq!(shared, AttributionBasis::Shared);
 }
+
+fn http_recall_fixture() -> serde_json::Value {
+    use serde_json::json;
+
+    let ada =
+        json!({"id": "11111111-1111-1111-1111-111111111111", "name": "Ada", "kind": "person"});
+    let value = json!({"type": "literal", "text": "clinic"});
+    let relation = json!({"class": "sense", "label": "sees"});
+    let edge = json!({
+        "evidence": {"type": "claim", "statement_id": "22222222-2222-2222-2222-222222222222"},
+        "relation": relation, "direction": "forward", "from": ada, "to": value, "memories": []
+    });
+    let time = json!({
+        "state": "stated", "axis": "valid", "start": {"known": {"instant": "-5"}},
+        "end": "open", "precision": "day", "approximate": true, "anchor": {"type": "absolute"}
+    });
+    let mut assertion_edge = edge.clone();
+    assertion_edge["evidence"] = json!({
+        "type": "assertion_relation", "relation_id": "33333333-3333-3333-3333-333333333333",
+        "from_role": {"slot": "subject"}, "to_role": {"slot": "qualifier", "name": "employer"},
+        "time": time
+    });
+    let mut hit_claim = json!({
+        "holder": ada, "subject_text": "Ada", "relation": relation, "value": value,
+        "polarity": "positive", "modality": "actual", "kind": "state", "event_at_unix_nanos": null,
+        "currency": "current", "sources": {"count": 0, "first": []}, "assertion_times": []
+    });
+    let cited = json!({
+        "assertion_id": {"memory_id": u128::MAX.to_string(), "generation": "2", "ordinal": 1},
+        "citation": {"start": 4, "end": 21},
+        "recorded_at_unix_nanos": 1_700_000_000_000_000_001_u64,
+        "time": {"state": "unknown", "axis": "occurred"}
+    });
+    hit_claim["assertion_times"] = json!([cited, cited, cited]);
+
+    json!({
+        "shape": "passages", "evidence_complete": true, "shape_disposition": "not_declared",
+        "relevance": "matched", "claims": [], "sets": [], "checked_answer": null,
+        "paths": [{
+            "anchor": {"entity": ada, "operand": 0, "ambiguous": false},
+            "edges": [edge, assertion_edge], "answer": value, "completion": {"state": "complete"},
+            "score": 0.5, "truncated_steps": 0
+        }],
+        "memories": [{
+            "memory_id": "42", "creator": null, "text": "Ada sees a clinic",
+            "similarity_score": 0.5, "fused_score": 0.5, "confidence": 1.0, "salience_now": 0.5,
+            "kind": "semantic", "ingested_at": "1", "session_id": null, "contributing_retrievers": [],
+            "claims": [hit_claim], "exchange": [], "salience_initial": 0.5, "lsn": "1",
+            "flags": 0, "edges_out_count": 0, "edges_in_count": 0
+        }],
+        "is_final": true, "cumulative_count": 1, "settled_through_lsn": "0", "accepted_write_lsn": "0"
+    })
+}
+
+#[test]
+fn http_recall_decodes_typed_evidence_and_checked_answers() {
+    use brain_db_sdk::http::{
+        AssertionTimeAxis, CheckedStopWire, GenericRelationSlot, RecallAssertionTime,
+        RecallCheckedAnswer as Answer, RecallCheckedValue as CheckedValue, RecallPathEdgeEvidence,
+        RecallResult, RecallTimeAnchor, StatementObject, TimeBound, TimePoint, TimePrecision,
+    };
+    use serde_json::json;
+
+    let mut fixture = http_recall_fixture();
+    let decode =
+        |body: &serde_json::Value| serde_json::from_value::<RecallResult>(body.clone()).unwrap();
+    let result = decode(&fixture);
+    assert!(result.checked_answer.is_none());
+    let edges = result.paths[0].edges();
+    assert!(
+        matches!(&edges[0].evidence, RecallPathEdgeEvidence::Claim { statement_id }
+        if statement_id == "22222222-2222-2222-2222-222222222222")
+    );
+    let RecallPathEdgeEvidence::AssertionRelation(edge) = &edges[1].evidence else {
+        panic!("expected assertion relation evidence");
+    };
+    assert_eq!(edge.relation_id, "33333333-3333-3333-3333-333333333333");
+    assert_eq!(edge.from_role.slot, GenericRelationSlot::Subject);
+    assert_eq!(edge.to_role.slot, GenericRelationSlot::Qualifier);
+    assert_eq!(edge.to_role.name.as_deref(), Some("employer"));
+    assert_eq!(
+        edge.time,
+        RecallAssertionTime::Stated {
+            axis: AssertionTimeAxis::Valid,
+            start: TimeBound::Known(TimePoint::Instant(-5)),
+            end: TimeBound::Open,
+            precision: TimePrecision::Day,
+            approximate: true,
+            anchor: RecallTimeAnchor::Absolute {},
+        }
+    );
+    let times = &result.memories[0].claims[0].assertion_times;
+    assert_eq!(times.len(), 3);
+    assert_eq!(times[0].assertion_id.memory_id, u128::MAX.to_string());
+    assert_eq!(times[0].assertion_id.generation, 2);
+    assert_eq!((times[0].citation.start, times[0].citation.end), (4, 21));
+    assert_eq!(times[0].recorded_at_unix_nanos, 1_700_000_000_000_000_001);
+    assert_eq!(
+        times[0].time,
+        RecallAssertionTime::Unknown {
+            axis: AssertionTimeAxis::Occurred
+        }
+    );
+    fixture["memories"][0]["claims"][0]["assertion_times"] = json!([]);
+    assert_eq!(decode(&fixture).memories[0].claims[0].assertion_times, []);
+
+    for (anchor, expected) in [
+        (
+            json!({"type":"source_created","at":null}),
+            RecallTimeAnchor::SourceCreated { at: None },
+        ),
+        (
+            json!({"type":"source_recorded","at":{"instant":"-5"}}),
+            RecallTimeAnchor::SourceRecorded {
+                at: Some(TimePoint::Instant(-5)),
+            },
+        ),
+        (
+            json!({"type":"assertion","ordinal":3,"relation":"until"}),
+            RecallTimeAnchor::Assertion {
+                ordinal: 3,
+                relation: brain_db_sdk::http::AnchorRelation::Until,
+            },
+        ),
+    ] {
+        fixture["paths"][0]["edges"][1]["evidence"]["time"]["anchor"] = anchor;
+        let result = decode(&fixture);
+        assert!(matches!(&result.paths[0].edges()[1].evidence,
+            RecallPathEdgeEvidence::AssertionRelation(edge)
+                if matches!(edge.time, RecallAssertionTime::Stated { anchor, .. } if anchor == expected)));
+    }
+
+    let civil = brain_db_sdk::http::CivilDateTime {
+        year: 2024,
+        month: 2,
+        day: 29,
+        hour: 9,
+        minute: 30,
+        second: 0,
+        nanosecond: 0,
+    };
+    for (start, end, expected) in [
+        (
+            json!({"uncertain":{"civil":civil}}),
+            json!("unknown"),
+            (
+                TimeBound::Uncertain(TimePoint::Civil(civil)),
+                TimeBound::Unknown,
+            ),
+        ),
+        (
+            json!("unresolved"),
+            json!("open"),
+            (TimeBound::Unresolved, TimeBound::Open),
+        ),
+    ] {
+        let time = &mut fixture["paths"][0]["edges"][1]["evidence"]["time"];
+        time["start"] = start;
+        time["end"] = end;
+        let result = decode(&fixture);
+        assert!(matches!(&result.paths[0].edges()[1].evidence,
+            RecallPathEdgeEvidence::AssertionRelation(edge)
+                if matches!(edge.time, RecallAssertionTime::Stated { start, end, .. } if (start, end) == expected)));
+    }
+
+    let source = u128::MAX.to_string();
+    let row = json!({"value":{"type":"claim","value":{"type":"literal","text":"clinic"}},"sources":[source]});
+    fixture["checked_answer"] = json!({"state":"value","row":row});
+    assert!(
+        matches!(decode(&fixture).checked_answer, Some(Answer::Value { row })
+        if matches!(&row.value, CheckedValue::Claim { value: brain_db_sdk::http::RecallClaimValue::Literal { text } } if text == "clinic")
+        && row.sources == [source.clone()])
+    );
+    fixture["checked_answer"] = json!({"state":"list","rows":[row,
+        {"value":{"type":"boolean","value":false},"sources":[]},
+        {"value":{"type":"statement","value":{"kind":"entity","id":"entity"}},"sources":[]}
+    ]});
+    assert!(
+        matches!(decode(&fixture).checked_answer, Some(Answer::List { rows })
+        if matches!(rows.as_slice(), [_, boolean, statement]
+            if matches!(boolean.value, CheckedValue::Boolean { value: false })
+            && matches!(&statement.value, CheckedValue::Statement { value: StatementObject::Entity { id } } if id == "entity")))
+    );
+    fixture["checked_answer"] =
+        json!({"state":"count","count":u64::MAX.to_string(),"sources":[source]});
+    assert!(
+        matches!(decode(&fixture).checked_answer, Some(Answer::Count { count: u64::MAX, sources }) if sources == [source])
+    );
+
+    fixture["checked_answer"] = json!({"state":"absent"});
+    assert!(matches!(
+        decode(&fixture).checked_answer,
+        Some(Answer::Absent {})
+    ));
+    fixture["checked_answer"] = json!({"state":"ambiguous"});
+    assert!(matches!(
+        decode(&fixture).checked_answer,
+        Some(Answer::Ambiguous {})
+    ));
+    for reason in [
+        CheckedStopWire::Unbound,
+        CheckedStopWire::BindingBudget,
+        CheckedStopWire::Unavailable,
+        CheckedStopWire::Deadline,
+        CheckedStopWire::RowBudget,
+        CheckedStopWire::WorkBudget,
+        CheckedStopWire::FrontierBudget,
+        CheckedStopWire::PageBudget,
+        CheckedStopWire::SourceUnavailable,
+        CheckedStopWire::UnsupportedProjection,
+        CheckedStopWire::PremiseUnproven,
+        CheckedStopWire::Execution,
+    ] {
+        fixture["checked_answer"] = json!({"state":"incomplete","reason":reason});
+        assert!(
+            matches!(decode(&fixture).checked_answer, Some(Answer::Incomplete { reason: actual }) if actual == reason)
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_recall_refuses_malformed_contract_fields() {
+    use brain_db_sdk::http::{BrainHttpClient, RecallInput};
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::TcpListener;
+
+    let fixture = http_recall_fixture();
+    let times_path = "/memories/0/claims/0/assertion_times";
+    let cited = &fixture.pointer(times_path).unwrap()[0];
+    let mut cases = [
+        (
+            "/paths/0/edges/0/evidence/type",
+            json!("future"),
+            "unknown variant",
+        ),
+        (
+            "/paths/0/edges/1/evidence/time/state",
+            json!("future"),
+            "unknown variant",
+        ),
+        (
+            "/paths/0/edges/1/evidence/time/anchor/type",
+            json!("future"),
+            "unknown variant",
+        ),
+        (
+            "/paths/0/edges/1/evidence/time/start",
+            json!({"known":{"instant":5}}),
+            "expected a string",
+        ),
+        (
+            "/paths/0/edges/1/evidence/to_role/slot",
+            json!("future"),
+            "unknown variant",
+        ),
+        (
+            "/checked_answer",
+            json!({"state":"future"}),
+            "unknown variant",
+        ),
+        (
+            "/checked_answer",
+            json!({"state":"value","row":{"value":{"type":"future"},"sources":[]}}),
+            "unknown variant",
+        ),
+        (
+            "/checked_answer",
+            json!({"state":"incomplete","reason":"future"}),
+            "unknown variant",
+        ),
+        (
+            "/checked_answer",
+            json!({"state":"absent","count":"1"}),
+            "unknown field",
+        ),
+        (times_path, json!(null), "invalid type: null"),
+        (
+            times_path,
+            json!([cited, cited, cited, cited]),
+            "list of at most 3 rows",
+        ),
+    ]
+    .map(|(path, value, message)| {
+        let mut body = fixture.clone();
+        *body.pointer_mut(path).unwrap() = value;
+        (body, message)
+    })
+    .to_vec();
+    let mut missing_times = fixture.clone();
+    missing_times["memories"][0]["claims"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("assertion_times");
+    cases.push((missing_times, "missing field `assertion_times`"));
+    let mut missing_answer = fixture.clone();
+    missing_answer
+        .as_object_mut()
+        .unwrap()
+        .remove("checked_answer");
+    cases.push((missing_answer, "missing field `checked_answer`"));
+    let mut old_edge = fixture;
+    let edge = old_edge["paths"][0]["edges"][0].as_object_mut().unwrap();
+    edge.remove("evidence");
+    edge.insert(
+        "statement".into(),
+        json!("22222222-2222-2222-2222-222222222222"),
+    );
+    cases.push((old_edge, "missing field `evidence`"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = BrainHttpClient::new(
+        "brain_test",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    for (body, message) in cases {
+        let body = body.to_string();
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            assert!(line.starts_with("POST /v1/recall "));
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            }
+            socket.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nx-request-id: 0123456789abcdef0123456789abcdef\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ).as_bytes()).await.unwrap();
+        };
+        let request = RecallInput {
+            query: "clinic".into(),
+            ..RecallInput::default()
+        };
+        let (response, ()) = tokio::join!(client.recall(&request), serve);
+        let error = response.expect_err("malformed recall must fail");
+        assert_eq!(error.code, "protocol");
+        assert!(
+            error.message.contains(message),
+            "{} for {body}",
+            error.message
+        );
+    }
+}

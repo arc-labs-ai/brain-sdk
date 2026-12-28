@@ -4,17 +4,17 @@ Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 The committed revision reproduces these bytes.
 
-commit: 11d10f57ce1b87d1e825c0354d7fbb5feb87ce6d
-date: 2026-12-26
-http-routes.json sha256: 12a498c2effc2130df84b0f4e8b4d6acd4306601ca5e3e4888aca88da699ae8f
+commit: c534338b34add7a0efb07e276a9b18e3a1254647
+date: 2026-12-28
+http-routes.json sha256: 99d6359064cc1e0b450885cb6d38fa3c109b2e59ea451d7bda652ede4dd1f606
 tools/http_manifest.py sha256: 4249d11c6def92876563f28f45364b0a4a312b0dd3962b8343ea97884be1c301
-tools/http_borrowed_wire.json sha256: 190eaea0855614b9d974e715bd87b9baa50c7c308157f5f64efd56ccbf399271
+tools/http_borrowed_wire.json sha256: 13091ef85baf6478fc9b04dd7ce2dd0b4888a5715739c1001f3abc5fee8718f4
 
 The borrowed native declarations are compared against the SDK Rust wire
 types, which conformance/protocol.json pins to Brain DB at
-7e6e80f738921edfd59c94cb567b967a46565350.
+8da10582ae30c5b3f635a7dab45ea3336414e0b0.
 
-The manifest records 70 tenant routes, 343 DTOs and 153 enums.
+The manifest records 70 tenant routes, 346 DTOs and 161 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
 to native LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
 For a refresh, archive src, tools/http_manifest.py, and

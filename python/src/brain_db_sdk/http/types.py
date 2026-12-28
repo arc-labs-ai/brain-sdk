@@ -51,6 +51,8 @@ from brain_db_sdk.wire.types import (
 
 from .metadata import HttpMetadata, result_metadata
 from .names import (
+    AssertionAnchorRelation,
+    AssertionTimeAxis,
     ClaimState,
     Coverage,
     DeclaredAgent,
@@ -67,6 +69,7 @@ from .names import (
     PremiseUnknownReason,
     ProjectorDropCause,
     ReadStrategy,
+    RecallCheckedStop,
     RecallClaimCurrency,
     RecallClaimKind,
     RecallDegraded,
@@ -465,7 +468,7 @@ AnchorOffset = ExactAnchorOffset | AtMostAnchorOffset
 @dataclass(frozen=True)
 class TimeAnchor:
     target: AssertionId
-    relation: Literal["before", "after", "during", "starts", "ends", "until"]
+    relation: AssertionAnchorRelation
     offset: AnchorOffset | None
 
     @classmethod
@@ -1077,6 +1080,95 @@ class RecallClaimSources:
 
 
 @dataclass(frozen=True)
+class AssertionSourceAnchor:
+    type: Literal["source_created", "source_recorded"]
+    at: TimePoint | None
+
+
+@dataclass(frozen=True)
+class AssertionOrdinalAnchor:
+    ordinal: int
+    relation: AssertionAnchorRelation
+
+
+ProjectedAssertionTimeAnchor = Literal["absolute"] | AssertionSourceAnchor | AssertionOrdinalAnchor
+
+
+def _projected_assertion_time_anchor(d: dict[str, Any]) -> ProjectedAssertionTimeAnchor:
+    kind = d["type"]
+    if kind == "absolute":
+        return "absolute"
+    if kind in ("source_created", "source_recorded"):
+        at = d["at"]
+        return AssertionSourceAnchor(
+            cast('Literal["source_created", "source_recorded"]', kind),
+            None if at is None else _time_point(at),
+        )
+    if kind == "assertion":
+        return AssertionOrdinalAnchor(
+            _uint(d["ordinal"], 32, "anchor ordinal"),
+            decode(AssertionAnchorRelation, d["relation"]),
+        )
+    raise ValueError(f"invalid assertion time anchor: {kind!r}")
+
+
+@dataclass(frozen=True)
+class UnknownAssertionTime:
+    axis: AssertionTimeAxis
+
+
+@dataclass(frozen=True)
+class StatedAssertionTime:
+    axis: AssertionTimeAxis
+    start: TimeBound
+    end: TimeBound
+    precision: TimePrecision
+    approximate: bool
+    anchor: ProjectedAssertionTimeAnchor
+
+
+ProjectedAssertionTime = UnknownAssertionTime | StatedAssertionTime
+
+
+def _projected_assertion_time(d: dict[str, Any]) -> ProjectedAssertionTime:
+    state = d["state"]
+    axis = decode(AssertionTimeAxis, d["axis"])
+    if state == "unknown":
+        return UnknownAssertionTime(axis)
+    if state == "stated":
+        return StatedAssertionTime(
+            axis,
+            _time_bound(d["start"]),
+            _time_bound(d["end"]),
+            TimePrecision(d["precision"]),
+            _list_bool(d["approximate"], "assertion time approximate"),
+            _projected_assertion_time_anchor(d["anchor"]),
+        )
+    raise ValueError(f"invalid projected assertion time: {state!r}")
+
+
+@dataclass(frozen=True)
+class RecallCitedAssertionTime:
+    assertion_id: AssertionId
+    citation: Span
+    time: ProjectedAssertionTime
+    recorded_at_unix_nanos: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallCitedAssertionTime:
+        citation = d["citation"]
+        return cls(
+            AssertionId.from_dict(d["assertion_id"]),
+            Span(
+                _uint(citation["start"], 32, "citation start"),
+                _uint(citation["end"], 32, "citation end"),
+            ),
+            _projected_assertion_time(d["time"]),
+            _uint(d["recorded_at_unix_nanos"], 64, "recorded_at_unix_nanos"),
+        )
+
+
+@dataclass(frozen=True)
 class RecallHitClaim:
     """One claim a recalled memory evidences, attributed to its holder."""
 
@@ -1094,6 +1186,7 @@ class RecallHitClaim:
     kind: RecallClaimKind
     #: The claim's absolute event time; ``None`` when it states none.
     event_at_unix_nanos: int | None
+    assertion_times: tuple[RecallCitedAssertionTime, ...]
     currency: RecallClaimCurrency
     sources: RecallClaimSources
 
@@ -1115,6 +1208,12 @@ class RecallHitClaim:
             modality=Modality(d["modality"]),
             kind=decode(RecallClaimKind, d["kind"]),
             event_at_unix_nanos=event_at,
+            assertion_times=tuple(
+                RecallCitedAssertionTime.from_dict(item)
+                for item in _bounded(
+                    _json_array(d["assertion_times"], "assertion_times"), 3, "assertion_times"
+                )
+            ),
             currency=decode(RecallClaimCurrency, d["currency"]),
             sources=RecallClaimSources.from_dict(d["sources"]),
         )
@@ -1418,19 +1517,54 @@ class RecallPathMemory:
 
 
 @dataclass(frozen=True)
-class RecallPathEdge:
-    """One claim a path crossed: ``from_`` is the end the path entered at,
-    ``to`` the end it left by."""
+class RecallPathClaimEvidence:
+    statement_id: str
 
-    #: The statement UUID.
-    statement: str
+
+@dataclass(frozen=True)
+class RecallPathAssertionRelationEvidence:
+    relation_id: str
+    from_role: RelationRole
+    to_role: RelationRole
+    time: ProjectedAssertionTime
+
+
+RecallPathEdgeEvidence = RecallPathClaimEvidence | RecallPathAssertionRelationEvidence
+
+
+def _recall_path_role(d: dict[str, Any]) -> RelationRole:
+    decode(GenericRelationSlot, d["slot"])
+    if d.get("name") is not None:
+        _list_string(d["name"], "relation role name")
+    return RelationRole.from_dict(d)
+
+
+def _recall_path_edge_evidence(d: dict[str, Any]) -> RecallPathEdgeEvidence:
+    kind = d["type"]
+    if kind == "claim":
+        return RecallPathClaimEvidence(_list_string(d["statement_id"], "statement_id"))
+    if kind == "assertion_relation":
+        return RecallPathAssertionRelationEvidence(
+            _list_string(d["relation_id"], "relation_id"),
+            _recall_path_role(d["from_role"]),
+            _recall_path_role(d["to_role"]),
+            _projected_assertion_time(d["time"]),
+        )
+    raise ValueError(f"invalid recall path evidence: {kind!r}")
+
+
+@dataclass(frozen=True)
+class RecallPathEdge:
+    """One edge a path crossed from ``from_`` to ``to``."""
+
+    evidence: RecallPathEdgeEvidence
     relation: RecallClaimRelation
     direction: RecallPathDirection
     #: Carried under the JSON key ``from``.
     from_: RecallEntityRef
     to: RecallClaimValue
-    #: The first admitted memories citing the claim, in source order; at most
-    #: ``MAX_RECALL_EDGE_MEMORIES``, empty for a claim stated directly.
+    #: The first admitted memories citing the edge, in source order; at most
+    #: ``MAX_RECALL_EDGE_MEMORIES``.
     memories: tuple[RecallPathMemory, ...]
 
     def __post_init__(self) -> None:
@@ -1440,7 +1574,7 @@ class RecallPathEdge:
     def from_dict(cls, d: dict[str, Any]) -> RecallPathEdge:
         memories = _bounded(list(d["memories"]), MAX_RECALL_EDGE_MEMORIES, "memories")
         return cls(
-            statement=d["statement"],
+            evidence=_recall_path_edge_evidence(d["evidence"]),
             relation=RecallClaimRelation.from_dict(d["relation"]),
             direction=decode(RecallPathDirection, d["direction"]),
             from_=RecallEntityRef.from_dict(d["from"]),
@@ -1792,6 +1926,116 @@ class RecallPremise:
         )
 
 
+@dataclass(frozen=True)
+class RecallCheckedClaim:
+    value: RecallClaimValue
+
+
+@dataclass(frozen=True)
+class RecallCheckedBoolean:
+    value: bool
+
+
+@dataclass(frozen=True)
+class RecallCheckedStatement:
+    value: StatementObject
+
+
+RecallCheckedValue = RecallCheckedClaim | RecallCheckedBoolean | RecallCheckedStatement
+
+
+def _recall_checked_value(d: dict[str, Any]) -> RecallCheckedValue:
+    kind = d["type"]
+    if kind == "claim":
+        value = _recall_claim_value(d["value"])
+        if isinstance(value, RecallUnknownValue):
+            raise ValueError(f"invalid checked claim value: {value.type!r}")
+        return RecallCheckedClaim(value)
+    if kind == "boolean":
+        return RecallCheckedBoolean(_list_bool(d["value"], "checked boolean"))
+    if kind == "statement":
+        obj = d["value"]
+        if obj["kind"] not in StatementObject.KINDS:
+            raise ValueError(f"invalid checked statement object: {obj['kind']!r}")
+        if obj["kind"] == "value":
+            literal = obj["value"]
+            if literal["type"] not in StatementValue.TYPES:
+                raise ValueError(f"invalid checked statement literal: {literal['type']!r}")
+            return RecallCheckedStatement(
+                StatementObject("value", None, StatementValue.from_dict(literal))
+            )
+        return RecallCheckedStatement(
+            StatementObject(obj["kind"], _list_string(obj["id"], "checked statement id"), None)
+        )
+    raise ValueError(f"invalid checked value: {kind!r}")
+
+
+def _recall_checked_sources(value: object) -> tuple[str, ...]:
+    return tuple(
+        _memory_id_decimal(source, "checked source")
+        for source in _json_array(value, "checked sources")
+    )
+
+
+@dataclass(frozen=True)
+class RecallCheckedRow:
+    value: RecallCheckedValue
+    sources: tuple[str, ...]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallCheckedRow:
+        return cls(_recall_checked_value(d["value"]), _recall_checked_sources(d["sources"]))
+
+
+@dataclass(frozen=True)
+class RecallCheckedSingle:
+    row: RecallCheckedRow
+
+
+@dataclass(frozen=True)
+class RecallCheckedList:
+    rows: tuple[RecallCheckedRow, ...]
+
+
+@dataclass(frozen=True)
+class RecallCheckedCount:
+    count: int
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RecallCheckedIncomplete:
+    reason: RecallCheckedStop
+
+
+RecallCheckedAnswer = (
+    RecallCheckedSingle
+    | RecallCheckedList
+    | RecallCheckedCount
+    | Literal["absent", "ambiguous"]
+    | RecallCheckedIncomplete
+)
+
+
+def _recall_checked_answer(d: dict[str, Any]) -> RecallCheckedAnswer:
+    state = d["state"]
+    if state == "value":
+        return RecallCheckedSingle(RecallCheckedRow.from_dict(d["row"]))
+    if state == "list":
+        return RecallCheckedList(
+            tuple(RecallCheckedRow.from_dict(row) for row in _json_array(d["rows"], "checked rows"))
+        )
+    if state == "count":
+        return RecallCheckedCount(
+            _decimal_uint(d["count"], "checked count"), _recall_checked_sources(d["sources"])
+        )
+    if state in ("absent", "ambiguous"):
+        return cast('Literal["absent", "ambiguous"]', state)
+    if state == "incomplete":
+        return RecallCheckedIncomplete(decode(RecallCheckedStop, d["reason"]))
+    raise ValueError(f"invalid checked answer: {state!r}")
+
+
 @dataclass
 class RecallResult(HttpMetadata):
     #: The shape of the answer: ``singular``, ``set``, ``contested``,
@@ -1829,6 +2073,7 @@ class RecallResult(HttpMetadata):
     #: at most ``MAX_RECALL_PATHS``. Discovery lists complete paths before
     #: partial ones, each group by descending score.
     paths: list[RecallPath]
+    checked_answer: RecallCheckedAnswer | None
     is_final: bool
     cumulative_count: int
     #: The space's settled watermark when the read started: every write at or
@@ -1860,6 +2105,7 @@ class RecallResult(HttpMetadata):
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
+        checked_answer = d["checked_answer"]
         trace = d.get("trace")
         cell = d.get("cell")
         empty_reason = d.get("empty_reason")
@@ -1878,6 +2124,9 @@ class RecallResult(HttpMetadata):
                 RecallPath.from_dict(p)
                 for p in _bounded(list(d["paths"]), MAX_RECALL_PATHS, "paths")
             ],
+            checked_answer=None
+            if checked_answer is None
+            else _recall_checked_answer(checked_answer),
             claims_next_cursor=d.get("claims_next_cursor"),
             is_final=d["is_final"],
             cumulative_count=d["cumulative_count"],

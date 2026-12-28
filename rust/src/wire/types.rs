@@ -869,6 +869,7 @@ pub enum TraceModality {
     Required,
     Counterfactual,
     Recommended,
+    Asked,
 }
 
 impl TraceModality {
@@ -887,6 +888,7 @@ impl TraceModality {
             Self::Permitted => Modality::Permitted,
             Self::Counterfactual => Modality::Counterfactual,
             Self::Recommended => Modality::Recommended,
+            Self::Asked => Modality::Asked,
         };
         (modality, Recurrence::Single)
     }
@@ -1153,8 +1155,10 @@ pub struct InspectStatementWire {
     pub kind: StatementKindWire,
     pub confidence: f32,
     pub state: ClaimStateWire,
-    pub valid_from: u64,
+    pub valid_from: Option<u64>,
     pub valid_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertion_times: Vec<CitedAssertionTime>,
     #[serde(with = "super::cbor::opt_byte_array16")]
     pub superseded_by: Option<WireUuid>,
     pub templated_questions: Vec<String>,
@@ -1183,8 +1187,10 @@ pub struct InspectRelationWire {
     pub predicate: String,
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub object: WireUuid,
-    pub valid_from: u64,
+    pub valid_from: Option<u64>,
     pub valid_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertion_times: Vec<CitedAssertionTime>,
     pub state: InspectRelationStateWire,
     /// Whether the source affirms the relation or denies it.
     pub polarity: Polarity,
@@ -6725,9 +6731,8 @@ pub struct EntityResolveResponse {
 // STATEMENT_GET / STATEMENT_LIST.
 // ===========================================================================
 
-/// Read-side projection of a statement. Mirrors the server's
-/// `StatementView`. Optional value-side fields collapse to sentinel zero
-/// (`[0; 16]` for ids, `0` for nanos).
+/// Read-side projection of a statement. Absent identifiers use `[0; 16]`.
+/// Absent timestamps use `None`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementView {
     #[serde(with = "crate::wire::cbor::byte_array16")]
@@ -6755,9 +6760,11 @@ pub struct StatementView {
     pub extractor_id: u32,
     pub extracted_at_unix_nanos: u64,
     pub schema_version: u32,
-    pub valid_from_unix_nanos: u64,
-    pub valid_to_unix_nanos: u64,
-    pub event_at_unix_nanos: u64,
+    pub valid_from_unix_nanos: Option<u64>,
+    pub valid_to_unix_nanos: Option<u64>,
+    pub event_at_unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertion_times: Vec<CitedAssertionTime>,
     /// When an event happened as its source states it (`"T10:05"`,
     /// `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an
     /// instant; `None` for a claim that is no event or states no time.
@@ -6892,6 +6899,8 @@ pub struct RelationEvidence {
     /// each assertion that projected the relation, or the memory alone when
     /// no assertion did.
     pub sources: Vec<RelationSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertion_times: Vec<CitedAssertionTime>,
 }
 
 /// One memory, and the assertion of it when one projected the relation.
@@ -6916,6 +6925,9 @@ pub struct OpenRelationLabel {
     /// edge; `None` on an authored edge, whose target is the surface's object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RelationRole>,
+    /// The source endpoint’s role when the edge projects an assertion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_role: Option<RelationRole>,
     /// The canonical predicate id the edge states; two projected edges between
     /// the same endpoints stating the same predicate in the same role are one
     /// relation. `None` on an authored edge.

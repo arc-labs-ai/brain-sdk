@@ -1142,6 +1142,7 @@ _StageModality = Literal[
     "planned",
     "scheduled",
     "hypothetical",
+    "asked",
     "permitted",
     "desired",
     "possible",
@@ -2278,7 +2279,7 @@ AnchorOffset = _ExactOffset | _AtMostOffset
 AnchorRelation = Literal["before", "after", "during", "starts", "ends", "until"]
 
 
-class AssertionTimeAnchor(TypedDict):
+class AssertionTimeAnchorView(TypedDict):
     target: AssertionId
     relation: AnchorRelation
     offset: AnchorOffset | None
@@ -2293,10 +2294,10 @@ def _decode_anchor_offset(value: object) -> AnchorOffset:
     raise ValueError("unknown anchor offset")
 
 
-def _decode_time_anchor(value: object) -> AssertionTimeAnchor:
+def _decode_time_anchor(value: object) -> AssertionTimeAnchorView:
     m = _as_map(value)
     _closed_map(m, "target", "relation", "offset")
-    return AssertionTimeAnchor(
+    return AssertionTimeAnchorView(
         target=_decode_assertion_id(m["target"]),
         relation=_event_variant(m["relation"], get_args(AnchorRelation)),
         offset=_optional_value(m.get("offset"), _decode_anchor_offset),
@@ -2333,7 +2334,7 @@ class AssertionTime(_AssertionTimeOptions):
     precision: TimePrecision
     zone: TimeZone
     approximate: bool
-    anchor: AssertionTimeAnchor | None
+    anchor: AssertionTimeAnchorView | None
 
 
 def _decode_assertion_time(value: object) -> AssertionTime:
@@ -2385,7 +2386,7 @@ class PromotedTime:
     precision: TimePrecision
     approximate: bool
     span: Span | None
-    anchor: AssertionTimeAnchor | None
+    anchor: AssertionTimeAnchorView | None
     text: str | None = None
 
     def to_map(self) -> dict[str, Any]:
@@ -2738,18 +2739,15 @@ class IdentityResolutionView(TypedDict):
     rule: IdentityRuleView
 
 
-class UnresolvedResolutionView(TypedDict):
-    """No referent is bound; the filler is the cited words."""
+class GenericResolutionView(TypedDict):
+    """No individual is meant; the filler is a generic mention."""
 
-    basis: Literal["unresolved"]
+    basis: Literal["generic"]
 
 
 # How a filler's referent was decided, tagged by ``basis``.
 ReferenceResolutionView = (
-    DeclaredResolutionView
-    | ComposerResolutionView
-    | IdentityResolutionView
-    | UnresolvedResolutionView
+    DeclaredResolutionView | ComposerResolutionView | IdentityResolutionView | GenericResolutionView
 )
 
 
@@ -2785,9 +2783,9 @@ def _decode_reference_resolution(value: object) -> ReferenceResolutionView:
         return IdentityResolutionView(
             basis="identity", rule=_event_variant(m["rule"], get_args(IdentityRuleView))
         )
-    if basis == "unresolved":
+    if basis == "generic":
         _closed_map(m, "basis")
-        return UnresolvedResolutionView(basis="unresolved")
+        return GenericResolutionView(basis="generic")
     raise ValueError(f"unknown reference resolution basis: {basis!r}")
 
 
@@ -5052,7 +5050,7 @@ class _AssertionOrdinalTimeAnchor(TypedDict):
 # What positions a projected interval on its clock: nothing (``absolute``),
 # the source's creation or record time when known, or another assertion of
 # the same memory by ordinal.
-ProjectedTimeAnchor = (
+AssertionTimeAnchor = (
     Literal["absolute"]
     | _SourceCreatedTimeAnchor
     | _SourceRecordedTimeAnchor
@@ -5060,7 +5058,7 @@ ProjectedTimeAnchor = (
 )
 
 
-def _decode_projected_time_anchor(value: object) -> ProjectedTimeAnchor:
+def _decode_projected_time_anchor(value: object) -> AssertionTimeAnchor:
     if value == "absolute":
         return "absolute"
     tag, entry = _event_tagged(value)
@@ -5098,7 +5096,7 @@ class StatedAssertionTime:
     bounds: AssertionTimeBounds
     precision: TimePrecision
     approximate: bool
-    anchor: ProjectedTimeAnchor
+    anchor: AssertionTimeAnchor
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -5161,6 +5159,18 @@ class CitedAssertionTime:
             _decode_projected_assertion_time(m["time"]),
             _wire_uint(m["recorded_at_unix_nanos"], "recorded_at_unix_nanos", 64),
         )
+
+
+def _encode_cited_assertion_times(times: list[CitedAssertionTime]) -> dict[str, Any]:
+    return {"assertion_times": [row.to_map() for row in times]} if times else {}
+
+
+def _decode_cited_assertion_times(m: dict[str, Any]) -> list[CitedAssertionTime]:
+    return _wire_list(
+        m.get("assertion_times", []),
+        "assertion_times",
+        lambda row, _: CitedAssertionTime.from_map(_as_map(row)),
+    )
 
 
 @dataclass
@@ -13054,9 +13064,9 @@ class StatementView:
     extractor_id: int
     extracted_at_unix_nanos: int
     schema_version: int
-    valid_from_unix_nanos: int
-    valid_to_unix_nanos: int
-    event_at_unix_nanos: int
+    valid_from_unix_nanos: int | None
+    valid_to_unix_nanos: int | None
+    event_at_unix_nanos: int | None
     version: int
     superseded_by: bytes
     supersedes: bytes
@@ -13084,6 +13094,7 @@ class StatementView:
     # EDTF form ("T10:05", "T10:05/T10:19", "2026-12-21"), whether or not it
     # names an instant; None for a claim that is no event or states no time.
     event_time: Optional[str] = None
+    assertion_times: list[CitedAssertionTime] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -13104,6 +13115,8 @@ class StatementView:
             "valid_from_unix_nanos": self.valid_from_unix_nanos,
             "valid_to_unix_nanos": self.valid_to_unix_nanos,
             "event_at_unix_nanos": self.event_at_unix_nanos,
+            **_encode_cited_assertion_times(self.assertion_times),
+            **_present_fields(event_time=self.event_time),
             "version": self.version,
             "superseded_by": self.superseded_by,
             "supersedes": self.supersedes,
@@ -13115,8 +13128,6 @@ class StatementView:
             "is_stateful": self.is_stateful,
             "state": self.state,
         }
-        if self.event_time is not None:
-            m["event_time"] = self.event_time
         return m
 
     @classmethod
@@ -13136,9 +13147,9 @@ class StatementView:
             _wire_uint(m["extractor_id"], "extractor_id", 32),
             _wire_uint(m["extracted_at_unix_nanos"], "extracted_at_unix_nanos", 64),
             _wire_uint(m["schema_version"], "schema_version", 32),
-            _wire_uint(m["valid_from_unix_nanos"], "valid_from_unix_nanos", 64),
-            _wire_uint(m["valid_to_unix_nanos"], "valid_to_unix_nanos", 64),
-            _wire_uint(m["event_at_unix_nanos"], "event_at_unix_nanos", 64),
+            _wire_optional(m.get("valid_from_unix_nanos"), "valid_from_unix_nanos", _wire_uint, 64),
+            _wire_optional(m.get("valid_to_unix_nanos"), "valid_to_unix_nanos", _wire_uint, 64),
+            _wire_optional(m.get("event_at_unix_nanos"), "event_at_unix_nanos", _wire_uint, 64),
             _wire_uint(m["version"], "version", 32),
             _wire_uuid(m["superseded_by"], "superseded_by"),
             _wire_uuid(m["supersedes"], "supersedes"),
@@ -13150,6 +13161,7 @@ class StatementView:
             _wire_bool(m["is_stateful"], "is_stateful"),
             _wire_enum(m.get("state", ClaimStateWire.UNSPECIFIED), ClaimStateWire),
             m.get("event_time"),
+            _decode_cited_assertion_times(m),
         )
 
 
@@ -13340,6 +13352,7 @@ class OpenRelationLabel:
     # the same endpoints stating the same predicate in the same role are one
     # relation. None on an authored edge.
     predicate: int | None = None
+    source_role: RelationRole | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -13347,18 +13360,22 @@ class OpenRelationLabel:
             "definition": self.definition,
             **_present_fields(
                 role=None if self.role is None else self.role.to_map(),
+                source_role=None if self.source_role is None else self.source_role.to_map(),
                 predicate=self.predicate,
             ),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> OpenRelationLabel:
-        _closed_map(m, "text", "definition", "role", "predicate")
+        _closed_map(m, "text", "definition", "role", "source_role", "predicate")
         return cls(
             _event_text(m["text"]),
             _event_text(m["definition"]),
             None if "role" not in m else RelationRole.from_map(_as_map(m["role"])),
             None if "predicate" not in m else _wire_uint(m["predicate"], "predicate", 32),
+            _optional_value(
+                m.get("source_role"), lambda role: RelationRole.from_map(_as_map(role))
+            ),
         )
 
 
@@ -13395,18 +13412,24 @@ class RelationEvidence:
 
     count: int
     sources: list[RelationSource] = field(default_factory=list)
+    assertion_times: list[CitedAssertionTime] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
-        return {"count": self.count, "sources": [source.to_map() for source in self.sources]}
+        return {
+            "count": self.count,
+            "sources": [source.to_map() for source in self.sources],
+            **_encode_cited_assertion_times(self.assertion_times),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationEvidence:
-        _closed_map(m, "count", "sources")
+        _closed_map(m, "count", "sources", "assertion_times")
         return cls(
             _wire_uint(m["count"], "count", 32),
             _decode_bounded_maps(
                 m["sources"], RelationSource.from_map, MAX_RELATION_EVIDENCE_SOURCES
             ),
+            _decode_cited_assertion_times(m),
         )
 
 
@@ -19388,10 +19411,11 @@ class InspectStatement:
     kind: Union[str, dict[str, int]]
     confidence: float
     state: int
-    valid_from: int
+    valid_from: int | None
     valid_to: Optional[int]
     superseded_by: Optional[bytes]
     templated_questions: list[str]
+    assertion_times: list[CitedAssertionTime] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {}
@@ -19405,6 +19429,7 @@ class InspectStatement:
         m["state"] = self.state
         m["valid_from"] = self.valid_from
         m["valid_to"] = self.valid_to
+        m.update(_encode_cited_assertion_times(self.assertion_times))
         m["superseded_by"] = self.superseded_by
         m["templated_questions"] = list(self.templated_questions)
         return m
@@ -19423,6 +19448,7 @@ class InspectStatement:
             "state",
             "valid_from",
             "valid_to",
+            "assertion_times",
             "superseded_by",
             "templated_questions",
         )
@@ -19436,7 +19462,8 @@ class InspectStatement:
             kind=_wire_statement_kind(m["kind"]),
             confidence=_wire_float(m["confidence"], "confidence"),
             state=_wire_enum(m["state"], ClaimStateWire),
-            valid_from=_wire_uint(m["valid_from"], "valid_from", 64),
+            valid_from=_wire_optional(m.get("valid_from"), "valid_from", _wire_uint, 64),
+            assertion_times=_decode_cited_assertion_times(m),
             valid_to=_wire_optional(m.get("valid_to"), "valid_to", _wire_uint, 64),
             superseded_by=superseded_by,
             templated_questions=_wire_list(
@@ -19482,11 +19509,12 @@ class InspectRelation:
     subject: bytes
     predicate: str
     object: bytes
-    valid_from: int
+    valid_from: int | None
     valid_to: Optional[int]
     state: str
     # Whether the source affirms the relation or denies it.
     polarity: Polarity
+    assertion_times: list[CitedAssertionTime] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -19496,6 +19524,7 @@ class InspectRelation:
             "object": self.object,
             "valid_from": self.valid_from,
             "valid_to": self.valid_to,
+            **_encode_cited_assertion_times(self.assertion_times),
             "state": self.state,
             "polarity": self.polarity,
         }
@@ -19503,14 +19532,24 @@ class InspectRelation:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectRelation:
         _closed_map(
-            m, "id", "subject", "predicate", "object", "valid_from", "valid_to", "state", "polarity"
+            m,
+            "id",
+            "subject",
+            "predicate",
+            "object",
+            "valid_from",
+            "valid_to",
+            "assertion_times",
+            "state",
+            "polarity",
         )
         return cls(
             id=_wire_uuid(m["id"], "id"),
             subject=_wire_uuid(m["subject"], "subject"),
             predicate=_wire_str(m["predicate"], "predicate"),
             object=_wire_uuid(m["object"], "object"),
-            valid_from=_wire_uint(m["valid_from"], "valid_from", 64),
+            valid_from=_wire_optional(m.get("valid_from"), "valid_from", _wire_uint, 64),
+            assertion_times=_decode_cited_assertion_times(m),
             valid_to=_wire_optional(m.get("valid_to"), "valid_to", _wire_uint, 64),
             state=_wire_choice(m["state"], ("active", "superseded", "tombstoned")),
             polarity=_event_variant(m["polarity"], _polarity_values),

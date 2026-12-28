@@ -14,6 +14,11 @@
  * array, and recursively when the rule is itself a spec.
  */
 import type {
+  GenericRelationSlot,
+  RecallAssertionTime,
+  RecallCheckedStop,
+  TimeAnchor,
+  TimePrecision,
   AnswerShape,
   ClaimState,
   StepDirection,
@@ -91,6 +96,70 @@ class Names {
 function names<T extends string>(table: Record<Named<T>, true>, closed = false): Names {
   return new Names(Object.keys(table), closed);
 }
+
+/** Closed enumerations in recall evidence and checked results. */
+export const RECALL_TIME_AXIS = names<RecallAssertionTime["axis"]>(
+  { occurred: true, valid: true, recorded: true },
+  true,
+);
+export const RECALL_TIME_PRECISION = new Names(
+  Object.keys({
+    year: true,
+    season: true,
+    month: true,
+    week: true,
+    day: true,
+    part_of_day: true,
+    hour: true,
+    minute: true,
+    second: true,
+    nanos: true,
+    unknown: true,
+    unknown_within_range: true,
+  } satisfies Record<TimePrecision, true>),
+  true,
+);
+export const RECALL_ANCHOR_RELATION = names<TimeAnchor["relation"]>(
+  { before: true, after: true, during: true, starts: true, ends: true, until: true },
+  true,
+);
+export const RECALL_RELATION_SLOT = names<GenericRelationSlot>(
+  {
+    object: true,
+    recipient: true,
+    participant: true,
+    destination: true,
+    location: true,
+    origin: true,
+    qualifier: true,
+    subject: true,
+    content: true,
+    about: true,
+    time: true,
+    reason: true,
+    manner: true,
+    condition: true,
+    quantity: true,
+  },
+  true,
+);
+export const RECALL_CHECKED_STOP = names<RecallCheckedStop>(
+  {
+    unbound: true,
+    binding_budget: true,
+    unavailable: true,
+    deadline: true,
+    row_budget: true,
+    work_budget: true,
+    frontier_budget: true,
+    page_budget: true,
+    source_unavailable: true,
+    unsupported_projection: true,
+    premise_unproven: true,
+    execution: true,
+  },
+  true,
+);
 
 /** Which fields of a decoded object hold names, and the names they may hold. */
 export interface NameSpec {

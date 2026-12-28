@@ -34,6 +34,7 @@ from typing import Any, cast, get_args
 import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
+from brain_db_sdk import http
 from brain_db_sdk.client import BrainClient
 from brain_db_sdk.errors import ProtocolError, ServerError
 from brain_db_sdk.mux import MuxConnection
@@ -1185,7 +1186,7 @@ def _inspect_with_subject_reference(reference: object) -> dict[str, Any]:
         {
             "span": {"start": 0, "end": 2},
             "label": "pro_form",
-            "resolution": {"basis": "unresolved"},
+            "resolution": {"basis": "generic"},
         },
     ],
 )
@@ -2260,3 +2261,312 @@ def test_memory_speakers_wire():
         decode_payload(t.MemorySpeakersRequest, to_cbor({"limit": 1, "cursor": [], "page": 2}))
     assert Opcode.MEMORY_SPEAKERS_REQ == 0x002E
     assert Opcode.MEMORY_SPEAKERS_RESP == 0x00AE
+
+
+def _http_recall(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> http.RecallResult:
+    body = {
+        "shape": "passages",
+        "evidence_complete": True,
+        "relevance": "unjudged",
+        "memories": [],
+        "shape_disposition": "not_declared",
+        "claims": [],
+        "sets": [],
+        "paths": [],
+        "checked_answer": None,
+        "is_final": True,
+        "cumulative_count": 0,
+        "settled_through_lsn": "0",
+        "accepted_write_lsn": "0",
+        **fields,
+    }
+    client = http.BrainHttpClient("fixture-key", base_url="http://localhost")
+    monkeypatch.setattr(client, "_request", lambda *_args, **_kwargs: body)
+    return client.recall("Ada")
+
+
+def test_http_recall_checked_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = str(2**128 - 1)
+    count = 2**64 - 1
+    boolean = {"value": {"type": "boolean", "value": False}, "sources": [source]}
+    claim = {"value": {"type": "claim", "value": {"type": "literal", "text": "tea"}}, "sources": []}
+    statement = {
+        "value": {"type": "statement", "value": {"kind": "entity", "id": "entity-id"}},
+        "sources": ["1", source],
+    }
+    cases = [
+        (None, None),
+        (
+            {"state": "value", "row": boolean},
+            http.RecallCheckedSingle(
+                http.RecallCheckedRow(http.RecallCheckedBoolean(False), (source,))
+            ),
+        ),
+        (
+            {"state": "list", "rows": [claim, statement]},
+            http.RecallCheckedList(
+                (
+                    http.RecallCheckedRow(
+                        http.RecallCheckedClaim(http.RecallLiteralValue("tea")), ()
+                    ),
+                    http.RecallCheckedRow(
+                        http.RecallCheckedStatement(
+                            http.StatementObject("entity", "entity-id", None)
+                        ),
+                        ("1", source),
+                    ),
+                )
+            ),
+        ),
+        (
+            {"state": "count", "count": str(count), "sources": [source]},
+            http.RecallCheckedCount(count, (source,)),
+        ),
+        ({"state": "absent"}, "absent"),
+        ({"state": "ambiguous"}, "ambiguous"),
+        *[
+            ({"state": "incomplete", "reason": reason}, http.RecallCheckedIncomplete(reason))
+            for reason in get_args(http.RecallCheckedStop)
+        ],
+    ]
+    for raw, expected in cases:
+        assert _http_recall(monkeypatch, checked_answer=raw).checked_answer == expected
+
+
+def test_http_recall_refuses_invalid_checked_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    for raw, error in (
+        ({"state": "future"}, "invalid checked answer"),
+        ({"state": "incomplete", "reason": "future"}, "invalid response name"),
+        (
+            {"state": "value", "row": {"value": {"type": "future"}, "sources": []}},
+            "invalid checked value",
+        ),
+        (
+            {"state": "value", "row": {"value": {"type": "boolean", "value": 1}, "sources": []}},
+            "checked boolean",
+        ),
+        ({"state": "count", "count": 1, "sources": []}, "checked count"),
+        ({"state": "count", "count": "1", "sources": "1"}, "checked sources"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            _http_recall(monkeypatch, checked_answer=raw)
+
+
+_HTTP_ENTITY = {"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "name": "Ada", "kind": "person"}
+_HTTP_RELATION = {"class": "sense", "label": "likes"}
+_HTTP_VALUE = {"type": "literal", "text": "tea"}
+_HTTP_ROLE = {"slot": "qualifier", "name": "with"}
+_HTTP_CIVIL = {
+    "year": 2026,
+    "month": 12,
+    "day": 28,
+    "hour": 0,
+    "minute": 0,
+    "second": 0,
+    "nanosecond": 0,
+}
+_HTTP_STATED_TIME = {
+    "state": "stated",
+    "axis": "valid",
+    "start": {"known": {"instant": "-2"}},
+    "end": {"uncertain": {"civil": _HTTP_CIVIL}},
+    "precision": "day",
+    "approximate": True,
+    "anchor": {"type": "absolute"},
+}
+
+
+def _http_path(evidence: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "anchor": {"entity": _HTTP_ENTITY, "operand": 0, "ambiguous": False},
+        "edges": [
+            {
+                "from": _HTTP_ENTITY,
+                "to": _HTTP_VALUE,
+                "relation": _HTTP_RELATION,
+                "direction": "forward",
+                "memories": [],
+                **evidence,
+            }
+        ],
+        "completion": {"state": "complete"},
+        "answer": _HTTP_VALUE,
+        "score": 0.0,
+        "truncated_steps": 0,
+    }
+
+
+def _http_relation_evidence(time: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "assertion_relation",
+        "relation_id": "relation-id",
+        "from_role": {"slot": "subject"},
+        "to_role": _HTTP_ROLE,
+        "time": time,
+    }
+
+
+def test_http_recall_path_evidence_and_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    claim = (
+        _http_recall(
+            monkeypatch,
+            paths=[_http_path({"evidence": {"type": "claim", "statement_id": "statement-id"}})],
+        )
+        .paths[0]
+        .edges[0]
+    )
+    assert claim.evidence == http.RecallPathClaimEvidence("statement-id")
+    unknown = (
+        _http_recall(
+            monkeypatch,
+            paths=[
+                _http_path(
+                    {"evidence": _http_relation_evidence({"state": "unknown", "axis": "occurred"})}
+                )
+            ],
+        )
+        .paths[0]
+        .edges[0]
+        .evidence
+    )
+    assert unknown == http.RecallPathAssertionRelationEvidence(
+        "relation-id",
+        http.RelationRole("subject"),
+        http.RelationRole("qualifier", "with"),
+        http.UnknownAssertionTime("occurred"),
+    )
+    instant = http.InstantTimePoint(-2)
+    civil = http.CivilDateTime(2026, 12, 28)
+    for raw, expected in (
+        ({"type": "absolute"}, "absolute"),
+        (
+            {"type": "source_created", "at": {"civil": _HTTP_CIVIL}},
+            http.AssertionSourceAnchor("source_created", civil),
+        ),
+        (
+            {"type": "source_recorded", "at": {"instant": "-2"}},
+            http.AssertionSourceAnchor("source_recorded", instant),
+        ),
+        (
+            {"type": "source_recorded", "at": None},
+            http.AssertionSourceAnchor("source_recorded", None),
+        ),
+        (
+            {"type": "assertion", "ordinal": 2, "relation": "before"},
+            http.AssertionOrdinalAnchor(2, "before"),
+        ),
+    ):
+        evidence = (
+            _http_recall(
+                monkeypatch,
+                paths=[
+                    _http_path(
+                        {"evidence": _http_relation_evidence(_HTTP_STATED_TIME | {"anchor": raw})}
+                    )
+                ],
+            )
+            .paths[0]
+            .edges[0]
+            .evidence
+        )
+        assert isinstance(evidence, http.RecallPathAssertionRelationEvidence)
+        assert evidence.time == http.StatedAssertionTime(
+            "valid",
+            {"known": instant},
+            {"uncertain": civil},
+            http.TimePrecision.DAY,
+            True,
+            expected,
+        )
+
+
+def test_http_recall_refuses_invalid_path_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    for evidence, error in (
+        ({"type": "future"}, "invalid recall path evidence"),
+        (
+            _http_relation_evidence({"state": "future", "axis": "valid"}),
+            "invalid projected assertion time",
+        ),
+        (
+            _http_relation_evidence(_HTTP_STATED_TIME | {"anchor": {"type": "future"}}),
+            "invalid assertion time anchor",
+        ),
+        (
+            _http_relation_evidence(_HTTP_STATED_TIME | {"start": {"future": {}}}),
+            "invalid assertion time bound",
+        ),
+        (
+            _http_relation_evidence(_HTTP_STATED_TIME | {"start": {"known": {"future": 0}}}),
+            "time point requires",
+        ),
+        (
+            _http_relation_evidence(_HTTP_STATED_TIME) | {"from_role": {"slot": "future"}},
+            "invalid response name",
+        ),
+    ):
+        with pytest.raises(ValueError, match=error):
+            _http_recall(monkeypatch, paths=[_http_path({"evidence": evidence})])
+    with pytest.raises(KeyError, match="evidence"):
+        _http_recall(monkeypatch, paths=[_http_path({"statement": "statement-id"})])
+
+
+def _http_hit_claim(**fields: Any) -> dict[str, Any]:
+    return {
+        "holder": _HTTP_ENTITY,
+        "subject_text": "Ada",
+        "relation": _HTTP_RELATION,
+        "value": _HTTP_VALUE,
+        "polarity": "positive",
+        "modality": "actual",
+        "kind": "state",
+        "event_at_unix_nanos": None,
+        "currency": "current",
+        "sources": {"count": 0, "first": []},
+        **fields,
+    }
+
+
+_HTTP_CITED_TIME = {
+    "assertion_id": {"memory_id": "1", "generation": "2", "ordinal": 3},
+    "citation": {"start": 4, "end": 5},
+    "recorded_at_unix_nanos": 6,
+    "time": {"state": "unknown", "axis": "recorded"},
+}
+
+
+def test_http_recall_claim_assertion_times() -> None:
+    empty = http.RecallHitClaim.from_dict(_http_hit_claim(assertion_times=[]))
+    assert empty.assertion_times == ()
+    times = [_HTTP_CITED_TIME] + [
+        _HTTP_CITED_TIME | {"time": _HTTP_STATED_TIME | {"start": bound, "end": "open"}}
+        for bound in ("unknown", "unresolved")
+    ]
+    claim = http.RecallHitClaim.from_dict(_http_hit_claim(assertion_times=times))
+    assert claim.assertion_times == (
+        http.RecallCitedAssertionTime(
+            http.AssertionId("1", 2, 3), http.Span(4, 5), http.UnknownAssertionTime("recorded"), 6
+        ),
+        *(
+            http.RecallCitedAssertionTime(
+                http.AssertionId("1", 2, 3),
+                http.Span(4, 5),
+                http.StatedAssertionTime(
+                    "valid", bound, "open", http.TimePrecision.DAY, True, "absolute"
+                ),
+                6,
+            )
+            for bound in ("unknown", "unresolved")
+        ),
+    )
+
+
+def test_http_recall_refuses_invalid_assertion_times() -> None:
+    for raw, message in (
+        (None, "must be a list"),
+        ({}, "must be a list"),
+        ([_HTTP_CITED_TIME] * 4, "exceed the cap of 3"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            http.RecallHitClaim.from_dict(_http_hit_claim(assertion_times=raw))
+    with pytest.raises(KeyError, match="assertion_times"):
+        http.RecallHitClaim.from_dict(_http_hit_claim())

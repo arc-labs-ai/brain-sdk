@@ -5155,6 +5155,30 @@
     }
    ]
   },
+  "RecallAssertionPathEdgeDto": {
+   "fields": [
+    {
+     "name": "relation_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "from_role",
+     "serde": {},
+     "shape": "RelationRole"
+    },
+    {
+     "name": "to_role",
+     "serde": {},
+     "shape": "RelationRole"
+    },
+    {
+     "name": "time",
+     "serde": {},
+     "shape": "ProjectedAssertionTimeDto"
+    }
+   ]
+  },
   "RecallBody": {
    "fields": [
     {
@@ -5311,6 +5335,44 @@
      "name": "predicate",
      "serde": {},
      "shape": "string"
+    }
+   ]
+  },
+  "RecallCheckedRowDto": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {},
+     "shape": "RecallCheckedValueDto"
+    },
+    {
+     "name": "sources",
+     "serde": {},
+     "shape": "list(string)"
+    }
+   ]
+  },
+  "RecallCitedAssertionTimeDto": {
+   "fields": [
+    {
+     "name": "assertion_id",
+     "serde": {},
+     "shape": "AssertionIdDto"
+    },
+    {
+     "name": "citation",
+     "serde": {},
+     "shape": "Span"
+    },
+    {
+     "name": "time",
+     "serde": {},
+     "shape": "ProjectedAssertionTimeDto"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
     }
    ]
   },
@@ -5524,6 +5586,11 @@
      "shape": "opt(int)"
     },
     {
+     "name": "assertion_times",
+     "serde": {},
+     "shape": "list(RecallCitedAssertionTimeDto)"
+    },
+    {
      "name": "currency",
      "serde": {},
      "shape": "RecallClaimCurrencyDto"
@@ -5591,9 +5658,9 @@
   "RecallPathEdgeDto": {
    "fields": [
     {
-     "name": "statement",
+     "name": "evidence",
      "serde": {},
-     "shape": "string"
+     "shape": "RecallPathEdgeEvidenceDto"
     },
     {
      "name": "relation",
@@ -5825,6 +5892,11 @@
      "name": "paths",
      "serde": {},
      "shape": "list(RecallPathDto)"
+    },
+    {
+     "name": "checked_answer",
+     "serde": {},
+     "shape": "opt(RecallCheckedAnswerDto)"
     },
     {
      "name": "claims_next_cursor",
@@ -10411,6 +10483,27 @@
     }
    ]
   },
+  "AnchorTimePointDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Instant",
+     "payload": "string",
+     "payload_serde": {
+      "serialize_with": "serialize_nanos"
+     }
+    },
+    {
+     "name": "Civil",
+     "payload": "CivilDateTimeDto",
+     "payload_serde": {
+      "with": "CivilDateTimeDto"
+     }
+    }
+   ]
+  },
   "AssertionFallbackDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10444,6 +10537,23 @@
     },
     {
      "name": "State"
+    }
+   ]
+  },
+  "AssertionTimeAxisDto": {
+   "serde": {
+    "remote": "AssertionTimeAxis",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Occurred"
+    },
+    {
+     "name": "Valid"
+    },
+    {
+     "name": "Recorded"
     }
    ]
   },
@@ -11005,6 +11115,30 @@
     },
     {
      "name": "Qualifier"
+    },
+    {
+     "name": "Subject"
+    },
+    {
+     "name": "Content"
+    },
+    {
+     "name": "About"
+    },
+    {
+     "name": "Time"
+    },
+    {
+     "name": "Reason"
+    },
+    {
+     "name": "Manner"
+    },
+    {
+     "name": "Condition"
+    },
+    {
+     "name": "Quantity"
     }
    ]
   },
@@ -12440,6 +12574,115 @@
     }
    ]
   },
+  "ProjectedAssertionTimeAnchorDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "type"
+   },
+   "variants": [
+    {
+     "name": "Absolute"
+    },
+    {
+     "fields": [
+      {
+       "name": "at",
+       "serde": {},
+       "shape": "opt(AnchorTimePointDto)"
+      }
+     ],
+     "name": "SourceCreated"
+    },
+    {
+     "fields": [
+      {
+       "name": "at",
+       "serde": {},
+       "shape": "opt(AnchorTimePointDto)"
+      }
+     ],
+     "name": "SourceRecorded"
+    },
+    {
+     "fields": [
+      {
+       "name": "ordinal",
+       "serde": {},
+       "shape": "int"
+      },
+      {
+       "name": "relation",
+       "serde": {},
+       "shape": "AnchorRelation"
+      }
+     ],
+     "name": "Assertion"
+    }
+   ]
+  },
+  "ProjectedAssertionTimeDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "state"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "axis",
+       "serde": {
+        "with": "AssertionTimeAxisDto"
+       },
+       "shape": "AssertionTimeAxisDto"
+      }
+     ],
+     "name": "Unknown"
+    },
+    {
+     "fields": [
+      {
+       "name": "axis",
+       "serde": {
+        "with": "AssertionTimeAxisDto"
+       },
+       "shape": "AssertionTimeAxisDto"
+      },
+      {
+       "name": "start",
+       "serde": {
+        "with": "AssertionTimeBoundDto"
+       },
+       "shape": "AssertionTimeBoundDto"
+      },
+      {
+       "name": "end",
+       "serde": {
+        "with": "AssertionTimeBoundDto"
+       },
+       "shape": "AssertionTimeBoundDto"
+      },
+      {
+       "name": "precision",
+       "serde": {
+        "with": "TimePrecisionDto"
+       },
+       "shape": "TimePrecisionDto"
+      },
+      {
+       "name": "approximate",
+       "serde": {},
+       "shape": "bool"
+      },
+      {
+       "name": "anchor",
+       "serde": {},
+       "shape": "ProjectedAssertionTimeAnchorDto"
+      }
+     ],
+     "name": "Stated"
+    }
+   ]
+  },
   "ProjectorDropCauseDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -12574,6 +12817,146 @@
     },
     {
      "name": "DiskIvf"
+    }
+   ]
+  },
+  "RecallCheckedAnswerDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "state"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "row",
+       "serde": {},
+       "shape": "RecallCheckedRowDto"
+      }
+     ],
+     "name": "Value"
+    },
+    {
+     "fields": [
+      {
+       "name": "rows",
+       "serde": {},
+       "shape": "list(RecallCheckedRowDto)"
+      }
+     ],
+     "name": "List"
+    },
+    {
+     "fields": [
+      {
+       "name": "count",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "sources",
+       "serde": {},
+       "shape": "list(string)"
+      }
+     ],
+     "name": "Count"
+    },
+    {
+     "name": "Absent"
+    },
+    {
+     "name": "Ambiguous"
+    },
+    {
+     "fields": [
+      {
+       "name": "reason",
+       "serde": {},
+       "shape": "RecallCheckedStopDto"
+      }
+     ],
+     "name": "Incomplete"
+    }
+   ]
+  },
+  "RecallCheckedStopDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unbound"
+    },
+    {
+     "name": "BindingBudget"
+    },
+    {
+     "name": "Unavailable"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "RowBudget"
+    },
+    {
+     "name": "WorkBudget"
+    },
+    {
+     "name": "FrontierBudget"
+    },
+    {
+     "name": "PageBudget"
+    },
+    {
+     "name": "SourceUnavailable"
+    },
+    {
+     "name": "UnsupportedProjection"
+    },
+    {
+     "name": "PremiseUnproven"
+    },
+    {
+     "name": "Execution"
+    }
+   ]
+  },
+  "RecallCheckedValueDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "type"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "value",
+       "serde": {},
+       "shape": "RecallClaimValueDto"
+      }
+     ],
+     "name": "Claim"
+    },
+    {
+     "fields": [
+      {
+       "name": "value",
+       "serde": {},
+       "shape": "bool"
+      }
+     ],
+     "name": "Boolean"
+    },
+    {
+     "fields": [
+      {
+       "name": "value",
+       "serde": {},
+       "shape": "StatementObjectDto"
+      }
+     ],
+     "name": "Statement"
     }
    ]
   },
@@ -12834,6 +13217,28 @@
     },
     {
      "name": "Backward"
+    }
+   ]
+  },
+  "RecallPathEdgeEvidenceDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "type"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "statement_id",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Claim"
+    },
+    {
+     "name": "AssertionRelation",
+     "payload": "RecallAssertionPathEdgeDto"
     }
    ]
   },
@@ -14401,6 +14806,18 @@
     {
      "name": "Passages",
      "value": 3
+    },
+    {
+     "name": "Checked",
+     "value": 4
+    },
+    {
+     "name": "CheckedList",
+     "value": 5
+    },
+    {
+     "name": "CheckedCount",
+     "value": 6
     }
    ]
   },

@@ -26,15 +26,15 @@ mod object_shape;
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AgentKindWire,
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
-    AssertionTimeExplanation, AttributionBasis, Citation, CivilDateTime, ComposeDisposition,
-    ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal,
-    DeclaredAgentView, DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason,
-    FactFieldPath, GenericRelationSlot, IdentityRuleView, LinkKind, Modality, Polarity,
-    PredicateResolution, PropertyValues, QuantityBoundView, QuantitySpans, QuantityUnit,
-    QuestionView, RecallTimeWindowWire, RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis,
-    ReferenceLabelView, ReferenceResolutionView, RelationRole, RoleReferenceView,
-    SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, SourceKindWire, Span,
-    StructuralSlot, Zone, ZoneOffset,
+    AssertionTimeAxis, AssertionTimeExplanation, AttributionBasis, CheckedStopWire, Citation,
+    CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason, ComposeReceiptRowView,
+    ComposeReceiptView, ComposeRefusal, DeclaredAgentView, DetectFailure, DetectReceiptView,
+    DetectedSpanView, DowngradeReason, FactFieldPath, GenericRelationSlot, IdentityRuleView,
+    LinkKind, Modality, Polarity, PredicateResolution, PropertyValues, QuantityBoundView,
+    QuantitySpans, QuantityUnit, QuestionView, RecallTimeWindowWire, RecallTraceLane, ReceiptRows,
+    Recurrence, ReferenceBasis, ReferenceLabelView, ReferenceResolutionView, RelationRole,
+    RoleReferenceView, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
+    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset,
 };
 use crate::wire::types::{MAX_OCCURRENCE_QUOTE_BYTES, MAX_PARTICIPANTS};
 
@@ -2442,8 +2442,67 @@ http_object! {
         pub kind: RecallClaimKind,
         /// The claim's absolute event time; `None` when it states none.
         pub event_at_unix_nanos: Option<u64>,
+        /// Cited times of the supporting assertions, in source order.
+        #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_CLAIM_SOURCES>")]
+        pub assertion_times: Vec<RecallCitedAssertionTime>,
         pub currency: RecallClaimCurrency,
         pub sources: RecallClaimSources,
+    }
+}
+
+http_object! {
+    /// The time one supporting assertion states and the byte range that cites it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RecallCitedAssertionTime {
+        pub assertion_id: AssertionId,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub citation: Span,
+        pub time: RecallAssertionTime,
+        pub recorded_at_unix_nanos: u64,
+    }
+}
+
+http_object! {
+    /// The time an assertion states on one clock.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum RecallAssertionTime {
+        Unknown {
+            #[serde(deserialize_with = "object_shape::wire")]
+            axis: AssertionTimeAxis,
+        },
+        Stated {
+            #[serde(deserialize_with = "object_shape::wire")]
+            axis: AssertionTimeAxis,
+            start: TimeBound,
+            end: TimeBound,
+            precision: TimePrecision,
+            approximate: bool,
+            anchor: RecallTimeAnchor,
+        },
+    }
+}
+
+http_object! {
+    /// What positions the assertion's stated interval.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum RecallTimeAnchor {
+        Absolute {},
+        SourceCreated {
+            #[serde(deserialize_with = "Option::deserialize")]
+            at: Option<TimePoint>,
+        },
+        SourceRecorded {
+            #[serde(deserialize_with = "Option::deserialize")]
+            at: Option<TimePoint>,
+        },
+        Assertion {
+            ordinal: u32,
+            #[serde(deserialize_with = "object_shape::wire")]
+            relation: AnchorRelation,
+        },
     }
 }
 
@@ -2977,7 +3036,7 @@ impl RecallPath {
         &self.anchor
     }
 
-    /// The claims the path crossed, in order; at most
+    /// The relations the path crossed, in order; at most
     /// [`MAX_RECALL_PATH_EDGES`].
     #[must_use]
     pub fn edges(&self) -> &[RecallPathEdge] {
@@ -3025,12 +3084,11 @@ http_object! {
 }
 
 http_object! {
-    /// One claim a path crossed: `from` is the end the path entered at, `to` the
+    /// One relation a path crossed: `from` is the end the path entered at, `to` the
     /// end it left by.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct RecallPathEdge {
-        /// The statement UUID.
-        pub statement: String,
+        pub evidence: RecallPathEdgeEvidence,
         pub relation: RecallClaimRelation,
         pub direction: RecallPathDirection,
         pub from: RecallEntityRef,
@@ -3039,6 +3097,30 @@ http_object! {
         /// for a claim stated directly.
         #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_EDGE_MEMORIES>")]
         pub memories: Vec<RecallPathMemory>,
+    }
+}
+
+http_object! {
+    /// The evidence that licenses one traversal step.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum RecallPathEdgeEvidence {
+        Claim { statement_id: String },
+        AssertionRelation(Box<RecallAssertionPathEdge>),
+    }
+}
+
+http_object! {
+    /// Which roles the two ends of a relation fill in its supporting assertion.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RecallAssertionPathEdge {
+        pub relation_id: String,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub from_role: RelationRole,
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub to_role: RelationRole,
+        pub time: RecallAssertionTime,
     }
 }
 
@@ -3195,6 +3277,53 @@ http_object! {
 }
 
 http_object! {
+    /// The outcome of a checked relationship read.
+    #[derive(Clone, Debug)]
+    #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum RecallCheckedAnswer {
+        Value { row: RecallCheckedRow },
+        List {
+            #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, { crate::wire::types::MAX_CHECKED_ROWS }>")]
+            rows: Vec<RecallCheckedRow>,
+        },
+        Count {
+            #[serde(deserialize_with = "decimal_u64")]
+            count: u64,
+            #[serde(deserialize_with = "decimal_memory_ids")]
+            sources: Vec<String>,
+        },
+        Absent {},
+        Ambiguous {},
+        Incomplete {
+            #[serde(deserialize_with = "object_shape::wire")]
+            reason: CheckedStopWire,
+        },
+    }
+}
+
+http_object! {
+    /// A checked value and the decimal memory IDs that cite it.
+    #[derive(Clone, Debug)]
+    #[serde(deny_unknown_fields)]
+    pub struct RecallCheckedRow {
+        pub value: RecallCheckedValue,
+        #[serde(deserialize_with = "decimal_memory_ids")]
+        pub sources: Vec<String>,
+    }
+}
+
+http_object! {
+    /// A checked value in its declared representation.
+    #[derive(Clone, Debug)]
+    #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum RecallCheckedValue {
+        Claim { value: RecallClaimValue },
+        Boolean { value: bool },
+        Statement { value: StatementObject },
+    }
+}
+
+http_object! {
     /// `recall` result.
     #[derive(Clone, Debug)]
     pub struct RecallResult {
@@ -3253,6 +3382,9 @@ http_object! {
         /// partial ones, each group by descending score.
         #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_PATHS>")]
         pub paths: Vec<RecallPath>,
+        /// The checked relationship result, or `None` when none was returned.
+        #[serde(deserialize_with = "Option::deserialize")]
+        pub checked_answer: Option<RecallCheckedAnswer>,
         /// Cursor for the next page of a `set` answer's claims, lowercase hex;
         /// `None` when this page completes the cell.
         #[serde(default)]
@@ -6016,7 +6148,7 @@ mod recall_trace_tests {
     fn recall_reports_the_premise_check_by_entity_id() {
         let body = |premise: &str| {
             format!(
-                r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+                r#"{{"shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"not_declared","relevance":"matched","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{premise}}}"#
@@ -6051,7 +6183,7 @@ mod recall_trace_tests {
     }
 
     const RECALL_TRACE_BODY: &str = r#"{
-                "shape":"passages","evidence_complete":true,"memories":[],
+                "shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
                 "sets":[],"paths":[],"is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0",
@@ -6236,7 +6368,7 @@ mod recall_trace_tests {
 
     fn recall_with_paths(paths: &str) -> Result<RecallResult, serde_json::Error> {
         serde_json::from_str(&format!(
-            r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+            r#"{{"shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"not_declared","relevance":"matched","claims":[],
                 "sets":[],"paths":{paths},"is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"}}"#
@@ -6248,7 +6380,7 @@ mod recall_trace_tests {
 
     fn sees_edge() -> String {
         format!(
-            r#"{{"statement":"33333333-3333-3333-3333-333333333333",
+            r#"{{"evidence":{{"type":"claim","statement_id":"33333333-3333-3333-3333-333333333333"}},
                 "relation":{{"class":"sense","label":"sees"}},"direction":"forward","from":{ADA},
                 "to":{{"type":"literal","text":"Northside Clinic"}},
                 "memories":[{{"memory_id":"170","quote":"Ada sees Dr. Lee"}}]}}"#
@@ -6363,7 +6495,7 @@ mod recall_trace_tests {
     fn recall_names_the_pipeline_part_it_was_read_without() {
         let body = |degraded: &str| {
             format!(
-                r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+                r#"{{"shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{degraded}}}"#
@@ -6388,7 +6520,7 @@ mod recall_trace_tests {
     #[test]
     fn claims_cursor_is_hex_both_ways() {
         let result: RecallResult = serde_json::from_str(
-            r#"{"shape":"set","evidence_complete":true,"memories":[],
+            r#"{"shape":"set","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
                 "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
@@ -6460,7 +6592,7 @@ mod recall_trace_tests {
     #[test]
     fn a_missing_trace_is_none_not_an_error() {
         let r: RecallResult = serde_json::from_str(
-            r#"{"shape":"passages","evidence_complete":true,"memories":[],
+            r#"{"shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
                 "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615"}"#,
