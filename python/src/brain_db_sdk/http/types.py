@@ -1168,6 +1168,13 @@ class RecallCitedAssertionTime:
         )
 
 
+def _cited_assertion_times(d: dict[str, Any]) -> tuple[RecallCitedAssertionTime, ...]:
+    return tuple(
+        RecallCitedAssertionTime.from_dict(item)
+        for item in _json_array(d["assertion_times"], "assertion_times")
+    )
+
+
 @dataclass(frozen=True)
 class RecallHitClaim:
     """One claim a recalled memory evidences, attributed to its holder."""
@@ -1532,7 +1539,7 @@ class RecallPathAssertionRelationEvidence:
 RecallPathEdgeEvidence = RecallPathClaimEvidence | RecallPathAssertionRelationEvidence
 
 
-def _recall_path_role(d: dict[str, Any]) -> RelationRole:
+def _projected_relation_role(d: dict[str, Any]) -> RelationRole:
     decode(GenericRelationSlot, d["slot"])
     if d.get("name") is not None:
         _list_string(d["name"], "relation role name")
@@ -1546,8 +1553,8 @@ def _recall_path_edge_evidence(d: dict[str, Any]) -> RecallPathEdgeEvidence:
     if kind == "assertion_relation":
         return RecallPathAssertionRelationEvidence(
             _list_string(d["relation_id"], "relation_id"),
-            _recall_path_role(d["from_role"]),
-            _recall_path_role(d["to_role"]),
+            _projected_relation_role(d["from_role"]),
+            _projected_relation_role(d["to_role"]),
             _projected_assertion_time(d["time"]),
         )
     raise ValueError(f"invalid recall path evidence: {kind!r}")
@@ -2533,6 +2540,8 @@ class OpenRelationLabel:
     #: between the same endpoints stating the same predicate in the same role
     #: are one relation. ``None`` on a directly written relation.
     predicate_id: int | None = None
+    #: The part the source entity plays in the fact that projected the relation.
+    source_role: RelationRole | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> OpenRelationLabel:
@@ -2542,6 +2551,7 @@ class OpenRelationLabel:
             d["definition"],
             _optional(d, "role", RelationRole.from_dict),
             None if predicate_id is None else _uint(predicate_id, 32, "predicate_id"),
+            _optional(d, "source_role", _projected_relation_role),
         )
 
 
@@ -2571,6 +2581,7 @@ class RelationEvidence:
 
     count: int
     sources: list[RelationSource]
+    assertion_times: tuple[RecallCitedAssertionTime, ...]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RelationEvidence:
@@ -2580,6 +2591,7 @@ class RelationEvidence:
         return cls(
             _uint(d["count"], 32, "evidence count"),
             [RelationSource.from_dict(source) for source in sources],
+            _cited_assertion_times(d),
         )
 
 
@@ -2919,13 +2931,14 @@ class StatementDetail(HttpMetadata):
     #: replacement. Read ``unspecified`` as "this server said nothing", never
     #: as ``current``.
     state: str
-    event_at_unix_nanos: int
+    event_at_unix_nanos: int | None
     #: When an event happened as its source states it (``"T10:05"``,
     #: ``"T10:05/T10:19"``, ``"2026-12-21"``), whether or not it names an
     #: instant; ``None`` for a claim that is no event or states no time.
     event_time: Optional[str]
-    valid_from_unix_nanos: int
-    valid_to_unix_nanos: int
+    valid_from_unix_nanos: int | None
+    valid_to_unix_nanos: int | None
+    assertion_times: tuple[RecallCitedAssertionTime, ...]
     tombstoned: bool
     evidence: list[str]
 
@@ -2994,6 +3007,7 @@ class StatementDetail(HttpMetadata):
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
             tombstoned=d["tombstoned"],
             evidence=evidence,
+            assertion_times=_cited_assertion_times(d),
             version=d.get("version", 0),
             superseded_by=d.get("superseded_by"),
             supersedes=d.get("supersedes"),
@@ -4047,14 +4061,14 @@ class IdentityResolution(TypedDict):
 
 
 class UnresolvedResolution(TypedDict):
-    """No referent is bound; the filler is the cited words."""
+    """The filler denotes the cited words, a kind, or a generic mention."""
 
-    basis: Literal["unresolved"]
+    basis: Literal["generic"]
 
 
 #: How a filler's referent was decided, tagged by ``basis``.
 ReferenceResolution = Union[
-    DeclaredBasis, ComposerResolution, IdentityResolution, UnresolvedResolution, UnknownBasis
+    DeclaredBasis, ComposerResolution, IdentityResolution, UnresolvedResolution
 ]
 
 
@@ -4066,9 +4080,9 @@ def _reference_resolution(d: dict[str, Any]) -> ReferenceResolution:
         return ComposerResolution(basis="composer")
     if basis == "identity":
         return IdentityResolution(basis="identity", rule=decode(IdentityRule, d["rule"]))
-    if basis == "unresolved":
-        return UnresolvedResolution(basis="unresolved")
-    return UnknownBasis(basis="unknown")
+    if basis == "generic":
+        return UnresolvedResolution(basis="generic")
+    raise ValueError(f"unknown reference basis: {basis!r}")
 
 
 @dataclass(frozen=True)
@@ -4784,8 +4798,9 @@ class InspectStatement:
     kind: str
     confidence: float
     state: ClaimState
-    valid_from: int
+    valid_from: int | None
     valid_to: int | None
+    assertion_times: tuple[RecallCitedAssertionTime, ...]
     superseded_by: str | None
     templated_questions: list[str]
 
@@ -4802,6 +4817,7 @@ class InspectStatement:
             state=decode(ClaimState, d["state"]),
             valid_from=d["valid_from"],
             valid_to=d["valid_to"],
+            assertion_times=_cited_assertion_times(d),
             superseded_by=d["superseded_by"],
             templated_questions=d["templated_questions"],
         )
@@ -4825,15 +4841,22 @@ class InspectRelation:
     subject: str
     predicate: str
     object: str
-    valid_from: int
+    valid_from: int | None
     valid_to: int | None
+    assertion_times: tuple[RecallCitedAssertionTime, ...]
     state: Literal["active", "superseded", "tombstoned"]
     #: ``NEGATIVE``: the source denies the relation.
     polarity: Polarity
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> InspectRelation:
-        return cls(**{**d, "polarity": Polarity(d["polarity"])})
+        return cls(
+            **{
+                **d,
+                "polarity": Polarity(d["polarity"]),
+                "assertion_times": _cited_assertion_times(d),
+            }
+        )
 
 
 @dataclass

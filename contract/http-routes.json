@@ -465,6 +465,30 @@
     }
    ]
   },
+  "CitedAssertionTimeDto": {
+   "fields": [
+    {
+     "name": "assertion_id",
+     "serde": {},
+     "shape": "AssertionIdDto"
+    },
+    {
+     "name": "citation",
+     "serde": {},
+     "shape": "Span"
+    },
+    {
+     "name": "time",
+     "serde": {},
+     "shape": "ProjectedAssertionTimeDto"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "CivilDateTimeDto": {
    "fields": [
     {
@@ -2152,12 +2176,17 @@
     {
      "name": "valid_from",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "valid_to",
      "serde": {},
      "shape": "opt(int)"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {},
+     "shape": "list(CitedAssertionTimeDto)"
     },
     {
      "name": "state",
@@ -2368,12 +2397,17 @@
     {
      "name": "valid_from",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "valid_to",
      "serde": {},
      "shape": "opt(int)"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {},
+     "shape": "list(CitedAssertionTimeDto)"
     },
     {
      "name": "superseded_by",
@@ -4576,6 +4610,11 @@
      "shape": "opt(RelationRole)"
     },
     {
+     "name": "source_role",
+     "serde": {},
+     "shape": "opt(RelationRole)"
+    },
+    {
      "name": "predicate_id",
      "serde": {},
      "shape": "opt(int)"
@@ -5352,30 +5391,6 @@
     }
    ]
   },
-  "RecallCitedAssertionTimeDto": {
-   "fields": [
-    {
-     "name": "assertion_id",
-     "serde": {},
-     "shape": "AssertionIdDto"
-    },
-    {
-     "name": "citation",
-     "serde": {},
-     "shape": "Span"
-    },
-    {
-     "name": "time",
-     "serde": {},
-     "shape": "ProjectedAssertionTimeDto"
-    },
-    {
-     "name": "recorded_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    }
-   ]
-  },
   "RecallClaimDto": {
    "fields": [
     {
@@ -5588,7 +5603,7 @@
     {
      "name": "assertion_times",
      "serde": {},
-     "shape": "list(RecallCitedAssertionTimeDto)"
+     "shape": "list(CitedAssertionTimeDto)"
     },
     {
      "name": "currency",
@@ -7999,6 +8014,11 @@
      "name": "sources",
      "serde": {},
      "shape": "list(RelationSourceDto)"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {},
+     "shape": "list(CitedAssertionTimeDto)"
     }
    ]
   },
@@ -9457,7 +9477,7 @@
     {
      "name": "event_at_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "event_time",
@@ -9467,12 +9487,17 @@
     {
      "name": "valid_from_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "valid_to_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
+    },
+    {
+     "name": "assertion_times",
+     "serde": {},
+     "shape": "list(CitedAssertionTimeDto)"
     },
     {
      "name": "tombstoned",

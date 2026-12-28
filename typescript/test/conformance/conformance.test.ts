@@ -2635,3 +2635,129 @@ it("refuses malformed HTTP recall evidence, assertion times and checked answers"
     httpRecallFixture({ state: "incomplete", reason: "other" }, [httpClaimEvidence], []),
   ).rejects.toBeInstanceOf(TypeError);
 });
+
+function httpReadFixture(body: unknown) {
+  return new BrainHttpClient({
+    apiKey: "brain_test-key",
+    fetch: async () => Response.json(body),
+  });
+}
+
+const httpStatedCitation = { ...httpCitedTime, time: httpStatedTime };
+const decodedStatedCitation = {
+  assertionId: { memoryId: "170", ordinal: 0, generation: 9007199254740993n },
+  citation: { start: 0, end: 5 },
+  recordedAtUnixNanos: 17n,
+  time: {
+    ...httpStatedTime,
+    start: { known: { instant: -9007199254740993n } },
+  },
+};
+
+it("decodes nullable HTTP statement instants and cited assertion times", async () => {
+  const result = await httpReadFixture({
+    statement_id: httpClaimEvidence.statement_id,
+    event_at_unix_nanos: null,
+    valid_from_unix_nanos: null,
+    valid_to_unix_nanos: null,
+    assertion_times: [httpStatedCitation],
+  }).getStatement(httpClaimEvidence.statement_id);
+
+  expect(result.eventAtUnixNanos).toBeNull();
+  expect(result.validFromUnixNanos).toBeNull();
+  expect(result.validToUnixNanos).toBeNull();
+  expect(result.assertionTimes).toEqual([decodedStatedCitation]);
+});
+
+it.each([{ slot: "qualifier", name: "destination" }, { slot: "subject" }, null])(
+  "decodes an asked HTTP relation with source role %j",
+  async (sourceRole) => {
+    const result = await httpReadFixture({
+      relation_id: httpAssertionEvidence.relation_id,
+      relation_type: "brain:related_to",
+      open_label: {
+        text: "call",
+        definition: "contact by phone",
+        role: { slot: "object" },
+        source_role: sourceRole,
+        predicate_id: null,
+      },
+      symmetric: false,
+      polarity: "positive",
+      modality: "asked",
+      recurrence: "single",
+      from_entity: httpRecallEntity.id,
+      from_name: "Ada",
+      from_kind: null,
+      to_entity: httpClaimEvidence.statement_id,
+      to_name: null,
+      to_kind: null,
+      record: { valid_from_unix_nanos: 17, valid_to_unix_nanos: 0 },
+      evidence: {
+        count: 1,
+        sources: [{ memory_id: "170", assertion_id: httpCitedTime.assertion_id }],
+        assertion_times: [httpStatedCitation],
+      },
+    }).getRelation(httpAssertionEvidence.relation_id);
+
+    expect(result.modality).toBe("asked");
+    expect(result.openLabel?.sourceRole).toEqual(sourceRole);
+    expect(result.evidence.assertionTimes).toEqual([decodedStatedCitation]);
+  },
+);
+
+function httpInspectFixture(basis: string) {
+  const section = (items: unknown[]) => ({ items, total: items.length, truncated: false });
+  const validity = {
+    valid_from: null,
+    valid_to: null,
+    assertion_times: [httpStatedCitation],
+  };
+  return httpReadFixture({
+    memory_id: "170",
+    sections: {
+      links: section([]),
+      statements: section([validity]),
+      relations: section([validity]),
+    },
+    pending: [],
+    assertion_inspect: {
+      assertions: {
+        total: 1,
+        rows: [
+          {
+            polarity: "positive",
+            modality: "asked",
+            recurrence: "single",
+            roles: [
+              {
+                slot: "subject",
+                reference: {
+                  span: { start: 0, end: 3 },
+                  label: "pro_form",
+                  resolution: { basis },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  }).memoryInspect("170");
+}
+
+it("decodes HTTP inspect validity, cited assertion times and generic references", async () => {
+  const result = await httpInspectFixture("generic");
+  expect(result.assertionInspect?.assertions.rows[0]?.roles[0]?.reference?.resolution).toEqual({
+    basis: "generic",
+  });
+  for (const row of [result.sections.statements?.items[0], result.sections.relations?.items[0]]) {
+    expect(row?.validFrom).toBeNull();
+    expect(row?.assertionTimes).toEqual([decodedStatedCitation]);
+  }
+});
+
+it("refuses an unknown HTTP inspect reference basis", async () => {
+  await expect(httpInspectFixture("other")).rejects.toThrow(SyntaxError);
+  await expect(httpInspectFixture("unresolved")).rejects.toThrow(SyntaxError);
+});

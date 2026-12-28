@@ -3577,3 +3577,109 @@ async fn http_recall_refuses_malformed_contract_fields() {
         );
     }
 }
+
+#[tokio::test]
+async fn http_statement_relation_and_inspect_projection_contract() {
+    use brain_db_sdk::http::{
+        BrainHttpClient, GenericRelationSlot, GetStatementQuery, InspectRelation, InspectStatement,
+        Modality, ReferenceResolutionView, RelationDetail,
+    };
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::TcpListener;
+
+    let recall = http_recall_fixture();
+    let cited = &recall["memories"][0]["claims"][0]["assertion_times"][0];
+    let statement = json!({
+        "statement_id": "s1", "kind": "event", "subject": "e1", "predicate": "met",
+        "object": {"kind": "entity", "id": "e2"}, "polarity": "positive",
+        "confidence": 0.9, "state": "current", "event_at_unix_nanos": null,
+        "valid_from_unix_nanos": null, "valid_to_unix_nanos": null,
+        "assertion_times": [cited], "tombstoned": false, "evidence": ["42"],
+        "version": 1, "chain_root": "s1", "extractor_id": 0, "extracted_at_unix_nanos": 0,
+        "schema_version": 0, "tombstoned_at_unix_nanos": 0, "tombstone_reason": "none"
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = BrainHttpClient::new(
+        "brain_test",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let serve = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        assert!(line.starts_with("GET /v1/statements/s1"));
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        }
+        let body = statement.to_string();
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nx-request-id: 0123456789abcdef0123456789abcdef\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    };
+    let query = GetStatementQuery::default();
+    let (response, ()) = tokio::join!(client.get_statement("s1", &query), serve);
+    let detail = response.unwrap();
+    assert_eq!(detail.event_at_unix_nanos, None);
+    assert_eq!(detail.valid_from_unix_nanos, None);
+    assert_eq!(detail.valid_to_unix_nanos, None);
+    let times = detail.assertion_times;
+    assert_eq!(times.len(), 1);
+    assert_eq!(times[0].recorded_at_unix_nanos, 1_700_000_000_000_000_001);
+    assert_eq!(times[0].citation.start, 4);
+
+    let inspected_statement: InspectStatement = serde_json::from_value(json!({
+        "id": "s1", "kind": "event", "subject": "e1", "predicate": "met",
+        "object": {"kind": "entity", "id": "e2"}, "polarity": "positive",
+        "confidence": 0.9, "state": "current", "valid_from": null,
+        "valid_to": null, "assertion_times": [cited], "templated_questions": []
+    }))
+    .unwrap();
+    assert_eq!(inspected_statement.valid_from, None);
+    assert_eq!(inspected_statement.assertion_times, times);
+
+    let inspected_relation: InspectRelation = serde_json::from_value(json!({
+        "id": "r1", "subject": "e1", "predicate": "met", "object": "e2",
+        "polarity": "positive", "state": "active", "valid_from": null,
+        "valid_to": null, "assertion_times": [cited]
+    }))
+    .unwrap();
+    assert_eq!(inspected_relation.valid_from, None);
+    assert_eq!(inspected_relation.assertion_times, times);
+
+    let relation: RelationDetail = serde_json::from_value(json!({
+        "relation_id": "r1", "relation_type": "brain:related_to", "symmetric": false,
+        "open_label": {"text": "met", "definition": "encountered",
+                       "source_role": {"slot": "qualifier", "name": "participant"}},
+        "evidence": {"count": 1, "sources": [{"memory_id": "42"}], "assertion_times": [cited]},
+        "from_entity": "e1", "to_entity": "e2", "polarity": "positive",
+        "modality": "asked", "recurrence": "single",
+        "record": {"confidence": 0.9, "valid_from_unix_nanos": 0, "valid_to_unix_nanos": 0,
+                   "version": 1, "chain_root": "r1", "extractor_id": 0,
+                   "extracted_at_unix_nanos": 0, "tombstoned_at_unix_nanos": 0, "tombstoned": false}
+    }))
+    .unwrap();
+    let role = relation.identity.open_label.unwrap().source_role.unwrap();
+    assert_eq!(role.slot, GenericRelationSlot::Qualifier);
+    assert_eq!(role.name.as_deref(), Some("participant"));
+    assert_eq!(relation.modality, Modality::Asked);
+    assert_eq!(relation.identity.evidence.assertion_times, times);
+
+    let generic = serde_json::from_value::<ReferenceResolutionView>(json!({"basis": "generic"}));
+    assert_eq!(generic.unwrap(), ReferenceResolutionView::Generic);
+    for basis in ["unresolved", "future_basis"] {
+        let error =
+            serde_json::from_value::<ReferenceResolutionView>(json!({"basis": basis})).unwrap_err();
+        assert!(error.is_data());
+        assert!(error.to_string().contains("unknown variant"));
+    }
+}

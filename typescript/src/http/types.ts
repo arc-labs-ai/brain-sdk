@@ -23,19 +23,15 @@ export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
 import {
   checkRelationQualifiers,
-  decodeTimeBound,
-  decodeTimePoint,
+  decodeAssertionTime,
   isDecimalMemoryId,
   isJsonObject,
   isU32,
   decimalU64 as parseDecimalU64,
 } from "./json.js";
 import {
-  RECALL_ANCHOR_RELATION,
   RECALL_CHECKED_STOP,
   RECALL_RELATION_SLOT,
-  RECALL_TIME_AXIS,
-  RECALL_TIME_PRECISION,
 } from "./names.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
@@ -1782,47 +1778,6 @@ function decodeCheckedAnswer(answer: unknown): RecallCheckedAnswer | null {
   }
 }
 
-function decodeRecallAssertionTime(time: unknown): RecallAssertionTime {
-  const field = "assertion time";
-  if (!isJsonObject(time)) invalidRecallField(field);
-  const axis = RECALL_TIME_AXIS.decode(time.axis) as RecallAssertionTime["axis"];
-  if (time.state === "unknown") return { state: "unknown", axis };
-  if (time.state !== "stated" || typeof time.approximate !== "boolean") invalidRecallField(field);
-  return {
-    state: "stated",
-    axis,
-    start: decodeTimeBound(time.start) as TimeBound,
-    end: decodeTimeBound(time.end) as TimeBound,
-    precision: RECALL_TIME_PRECISION.decode(time.precision) as TimePrecision,
-    approximate: time.approximate,
-    anchor: decodeRecallTimeAnchor(time.anchor),
-  };
-}
-
-function decodeRecallTimeAnchor(anchor: unknown): RecallAssertionTimeAnchor {
-  const field = "assertion time anchor";
-  if (!isJsonObject(anchor)) invalidRecallField(field);
-  switch (anchor.type) {
-    case "absolute":
-      return { type: "absolute" };
-    case "source_created":
-    case "source_recorded":
-      return {
-        type: anchor.type,
-        at: anchor.at === null ? null : (decodeTimePoint(anchor.at, field) as TimePoint),
-      };
-    case "assertion":
-      if (!isU32(anchor.ordinal)) invalidRecallField(field);
-      return {
-        type: "assertion",
-        ordinal: anchor.ordinal,
-        relation: RECALL_ANCHOR_RELATION.decode(anchor.relation) as TimeAnchor["relation"],
-      };
-    default:
-      return invalidRecallField(field);
-  }
-}
-
 function checkRecallRole(role: unknown): void {
   if (
     !isJsonObject(role) ||
@@ -1841,7 +1796,7 @@ function checkPathEvidence(evidence: RecallPathEdgeEvidence): void {
   }
   checkRecallRole(evidence.fromRole);
   checkRecallRole(evidence.toRole);
-  evidence.time = decodeRecallAssertionTime(evidence.time);
+  evidence.time = decodeAssertionTime(evidence.time, invalidRecallField);
 }
 
 function checkCitedAssertionTimes(times: unknown): void {
@@ -1858,7 +1813,6 @@ function checkCitedAssertionTimes(times: unknown): void {
       !isU64(time.recordedAtUnixNanos)
     )
       invalidRecallField("claims.assertionTimes");
-    time.time = decodeRecallAssertionTime(time.time);
   }
 }
 
@@ -2756,13 +2710,13 @@ export type DeclaredAgent =
 /** The identity rule that bound a filler's words to an entity. */
 export type IdentityRule = "short_form";
 /** How a filler's referent was decided: declared by the source context,
- * named by the composer, bound by an identity rule, or left unresolved (the
- * filler is the cited words). */
+ * named by the composer, bound by an identity rule, or generic (the cited
+ * words refer to a kind). */
 export type ReferenceResolution =
   | { basis: "declared"; agent: DeclaredAgent }
   | { basis: "composer" }
   | { basis: "identity"; rule: IdentityRule }
-  | { basis: "unresolved" };
+  | { basis: "generic" };
 /** A filler's reference record: the cited words, their label, and how their
  * referent was decided. */
 export interface RoleReference {
@@ -3048,8 +3002,9 @@ export interface InspectStatement {
   kind: string;
   confidence: number;
   state: ClaimState;
-  validFrom: MemoryTimestamp;
+  validFrom: MemoryTimestamp | null;
   validTo: MemoryTimestamp | null;
+  assertionTimes: RecallCitedAssertionTime[];
   supersededBy: string | null;
   templatedQuestions: string[];
 }
@@ -3069,8 +3024,9 @@ export interface InspectRelation {
   subject: string;
   predicate: string;
   object: string;
-  validFrom: MemoryTimestamp;
+  validFrom: MemoryTimestamp | null;
   validTo: MemoryTimestamp | null;
+  assertionTimes: RecallCitedAssertionTime[];
   state: "active" | "superseded" | "tombstoned";
   /** `negative`: the source denies the relation. */
   polarity: Polarity;
@@ -3414,7 +3370,7 @@ export type GenericRelationSlot =
   | "condition"
   | "quantity";
 
-/** The participant slot an edge's target fills and, when one names it, the
+/** The participant slot an edge's endpoint fills and, when one names it, the
  * role's name. A `qualifier` role always carries its name. */
 export interface RelationRole {
   slot: GenericRelationSlot;
@@ -3430,6 +3386,8 @@ export interface OpenRelationLabel {
   /** The part the target entity plays in the fact that projected the
    * relation; `null` on a directly written relation. */
   role: RelationRole | null;
+  /** The source entity's role in the fact, when recorded. */
+  sourceRole: RelationRole | null;
   /** The canonical predicate the relation states; `null` on a directly
    * written relation. */
   predicateId: number | null;
@@ -3448,6 +3406,7 @@ export interface RelationSource {
 export interface RelationEvidence {
   count: number;
   sources: RelationSource[];
+  assertionTimes: RecallCitedAssertionTime[];
 }
 
 /** The identity every relation read names a relation by: list rows, detail,
@@ -3629,15 +3588,15 @@ export interface StatementDetail extends HttpMetadata {
    * `unspecified` as "this server said nothing", never as `current`.
    */
   state: string;
-  /** When the content happened (`0n` = unset). */
-  eventAtUnixNanos: bigint;
+  /** When the content happened, if it names an instant. */
+  eventAtUnixNanos: bigint | null;
   /** When an event happened as its source states it (`"T10:05"`,
    * `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an instant;
    * `null` for a claim that is no event or states no time. */
   eventTime: string | null;
-  validFromUnixNanos: bigint;
-  /** `0n` = still valid. */
-  validToUnixNanos: bigint;
+  validFromUnixNanos: bigint | null;
+  validToUnixNanos: bigint | null;
+  assertionTimes: RecallCitedAssertionTime[];
   tombstoned: boolean;
 
   // --- supersession + provenance ---------------------------------------

@@ -2570,3 +2570,120 @@ def test_http_recall_refuses_invalid_assertion_times() -> None:
             http.RecallHitClaim.from_dict(_http_hit_claim(assertion_times=raw))
     with pytest.raises(KeyError, match="assertion_times"):
         http.RecallHitClaim.from_dict(_http_hit_claim())
+
+
+def test_http_statement_decodes_null_instants_and_cited_time(monkeypatch) -> None:
+    body = {
+        "statement_id": "statement-id",
+        "kind": "event",
+        "subject": "entity-id",
+        "subject_name": None,
+        "subject_kind": None,
+        "predicate": "arrived",
+        "object": {"kind": "entity", "id": "destination-id"},
+        "object_name": None,
+        "object_kind": None,
+        "polarity": "positive",
+        "confidence": 1.0,
+        "state": "current",
+        "event_at_unix_nanos": None,
+        "valid_from_unix_nanos": None,
+        "valid_to_unix_nanos": None,
+        "assertion_times": [_HTTP_CITED_TIME],
+        "tombstoned": False,
+        "evidence": ["1"],
+    }
+    client = http.BrainHttpClient("fixture-key", base_url="http://localhost")
+    monkeypatch.setattr(client, "_request", lambda *_args, **_kwargs: body)
+    statement = client.get_statement("statement-id")
+    assert statement.event_at_unix_nanos is None
+    assert statement.valid_from_unix_nanos is None
+    assert statement.valid_to_unix_nanos is None
+    assert statement.assertion_times == (http.RecallCitedAssertionTime.from_dict(_HTTP_CITED_TIME),)
+
+
+def test_http_relation_decodes_source_role_asked_and_cited_time(monkeypatch) -> None:
+    body = {
+        "relation_id": "relation-id",
+        "relation_type": "brain:related_to",
+        "open_label": {
+            "text": "arrived at",
+            "definition": "reached a destination",
+            "role": {"slot": "qualifier", "name": "destination"},
+            "source_role": {"slot": "subject"},
+        },
+        "symmetric": False,
+        "evidence": {"count": 1, "sources": [], "assertion_times": [_HTTP_CITED_TIME]},
+        "from_entity": "source-id",
+        "from_name": None,
+        "from_kind": None,
+        "to_entity": "target-id",
+        "to_name": None,
+        "to_kind": None,
+        "polarity": "positive",
+        "modality": "asked",
+        "recurrence": "single",
+        "record": {
+            "confidence": 1.0,
+            "valid_from_unix_nanos": 0,
+            "valid_to_unix_nanos": 0,
+            "tombstoned": False,
+            "version": 1,
+            "chain_root": "relation-id",
+            "extractor_id": 0,
+            "extracted_at_unix_nanos": 6,
+            "tombstoned_at_unix_nanos": 0,
+        },
+    }
+    client = http.BrainHttpClient("fixture-key", base_url="http://localhost")
+    monkeypatch.setattr(client, "_request", lambda *_args, **_kwargs: body)
+    relation = client.get_relation("relation-id")
+    assert relation.modality is http.Modality.ASKED
+    assert relation.open_label is not None
+    assert relation.open_label.source_role == http.RelationRole("subject")
+    assert relation.evidence.assertion_times == (
+        http.RecallCitedAssertionTime.from_dict(_HTTP_CITED_TIME),
+    )
+
+
+def test_http_inspect_rows_decode_nullable_validity_and_cited_time() -> None:
+    fields = {
+        "id": "row-id",
+        "subject": "source-id",
+        "predicate": "arrived",
+        "polarity": "positive",
+        "valid_from": None,
+        "valid_to": None,
+        "assertion_times": [_HTTP_CITED_TIME],
+    }
+    statement = http.InspectStatement.from_dict(
+        fields
+        | {
+            "object": {"kind": "entity", "id": "target-id"},
+            "kind": "event",
+            "confidence": 1.0,
+            "state": "current",
+            "superseded_by": None,
+            "templated_questions": [],
+        }
+    )
+    relation = http.InspectRelation.from_dict(fields | {"object": "target-id", "state": "active"})
+    for row in (statement, relation):
+        assert row.valid_from is None
+        assert row.valid_to is None
+        assert row.assertion_times == (http.RecallCitedAssertionTime.from_dict(_HTTP_CITED_TIME),)
+
+
+def test_http_inspect_reference_decodes_generic() -> None:
+    reference = http.FillerReference.from_dict(
+        {"span": None, "label": "pro_form", "resolution": {"basis": "generic"}}
+    )
+    assert reference.resolution == {"basis": "generic"}
+
+
+@pytest.mark.parametrize("basis", ["future", "unresolved"])
+def test_http_inspect_reference_refuses_unknown_basis(basis: str) -> None:
+    with pytest.raises(ValueError, match=f"unknown reference basis: '{basis}'"):
+        http.FillerReference.from_dict(
+            {"span": None, "label": "pro_form", "resolution": {"basis": basis}}
+        )

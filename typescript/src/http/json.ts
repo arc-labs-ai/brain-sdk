@@ -1,4 +1,18 @@
-import type { CreatedAt, Modality, Polarity, Recurrence, SourceContext } from "./types.js";
+import { RECALL_ANCHOR_RELATION, RECALL_TIME_AXIS, RECALL_TIME_PRECISION } from "./names.js";
+import type {
+  CreatedAt,
+  Modality,
+  Polarity,
+  RecallAssertionTime,
+  RecallAssertionTimeAnchor,
+  Recurrence,
+  ReferenceResolution,
+  SourceContext,
+  TimeAnchor,
+  TimeBound,
+  TimePoint,
+  TimePrecision,
+} from "./types.js";
 
 /**
  * The JSON seam between the edge's wire format and this SDK's types: key case,
@@ -363,6 +377,74 @@ export function decodeTimeBound(value: unknown): unknown {
   return invalidField("time bound");
 }
 
+export function decodeAssertionTime(
+  time: unknown,
+  invalid: (field: string) => never = invalidField,
+): RecallAssertionTime {
+  const field = "assertion time";
+  if (!isJsonObject(time)) invalid(field);
+  const axis = RECALL_TIME_AXIS.decode(time.axis) as RecallAssertionTime["axis"];
+  if (time.state === "unknown") return { state: "unknown", axis };
+  if (time.state !== "stated" || typeof time.approximate !== "boolean") invalid(field);
+  return {
+    state: "stated",
+    axis,
+    start: decodeTimeBound(time.start) as TimeBound,
+    end: decodeTimeBound(time.end) as TimeBound,
+    precision: RECALL_TIME_PRECISION.decode(time.precision) as TimePrecision,
+    approximate: time.approximate,
+    anchor: decodeAssertionTimeAnchor(time.anchor, invalid),
+  };
+}
+
+function decodeAssertionTimeAnchor(
+  anchor: unknown,
+  invalid: (field: string) => never,
+): RecallAssertionTimeAnchor {
+  const field = "assertion time anchor";
+  if (!isJsonObject(anchor)) invalid(field);
+  switch (anchor.type) {
+    case "absolute":
+      return { type: "absolute" };
+    case "source_created":
+    case "source_recorded":
+      return {
+        type: anchor.type,
+        at: anchor.at === null ? null : (decodeTimePoint(anchor.at, field) as TimePoint),
+      };
+    case "assertion":
+      if (!isU32(anchor.ordinal)) invalid(field);
+      return {
+        type: "assertion",
+        ordinal: anchor.ordinal,
+        relation: RECALL_ANCHOR_RELATION.decode(anchor.relation) as TimeAnchor["relation"],
+      };
+    default:
+      return invalid(field);
+  }
+}
+
+function decodeCitedAssertionTimes(value: unknown): unknown {
+  if (!Array.isArray(value)) return invalidField("assertionTimes");
+  return value.map((item: unknown) => {
+    const { time, ...citation } = record(item, "assertionTimes");
+    return { ...toCamelRecord(citation), time: decodeAssertionTime(toCamelKeys(time)) };
+  });
+}
+
+const REFERENCE_BASES: ReadonlySet<unknown> = new Set<ReferenceResolution["basis"]>([
+  "declared",
+  "composer",
+  "identity",
+  "generic",
+]);
+
+function decodeRoleReference(value: Record<string, unknown>): unknown {
+  const resolution = record(value.resolution, "reference.resolution");
+  if (!REFERENCE_BASES.has(resolution.basis)) return invalidField("reference.resolution.basis");
+  return toCamelRecord(value);
+}
+
 function decodeAssertion(value: unknown): unknown {
   if (value === null) return null;
   const assertion = record(value, "assertion");
@@ -473,6 +555,10 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
       // `admitted` names an assertion id on an admission row and is a flag on a
       // recall trace hop path.
       out[key] = decodeAssertionId(v);
+    } else if (key === "assertionTimes") {
+      out[key] = decodeCitedAssertionTimes(v);
+    } else if (key === "reference" && isJsonObject(v)) {
+      out[key] = decodeRoleReference(v);
     } else if (key === "assertion") {
       out[key] = decodeAssertion(v);
     } else if (key === "target" && v !== null && typeof v === "object" && "memory_id" in v) {

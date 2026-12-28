@@ -4534,8 +4534,9 @@ http_object! {
         pub kind: String,
         pub confidence: f32,
         pub state: ClaimState,
-        pub valid_from: u64,
+        pub valid_from: Option<u64>,
         pub valid_to: Option<u64>,
+        pub assertion_times: Vec<RecallCitedAssertionTime>,
         pub superseded_by: Option<String>,
         pub templated_questions: Vec<String>,
     }
@@ -4561,8 +4562,9 @@ http_object! {
         pub subject: String,
         pub predicate: String,
         pub object: String,
-        pub valid_from: u64,
+        pub valid_from: Option<u64>,
         pub valid_to: Option<u64>,
+        pub assertion_times: Vec<RecallCitedAssertionTime>,
         #[serde(deserialize_with = "object_shape::wire")]
         pub state: InspectRelationState,
         /// `Negative`: the source denies the relation.
@@ -5405,6 +5407,9 @@ http_object! {
         /// relation; `None` on a directly written relation.
         #[serde(default, deserialize_with = "object_shape::wire")]
         pub role: Option<RelationRole>,
+        /// The part the source entity plays in the fact that projected the relation.
+        #[serde(default, deserialize_with = "object_shape::wire")]
+        pub source_role: Option<Box<RelationRole>>,
         /// The canonical predicate the relation states; `None` on a directly
         /// written relation.
         pub predicate_id: Option<u32>,
@@ -5418,6 +5423,7 @@ http_object! {
     pub struct RelationEvidence {
         pub count: u32,
         pub sources: Vec<RelationSource>,
+        pub assertion_times: Vec<RecallCitedAssertionTime>,
     }
 }
 
@@ -5681,14 +5687,15 @@ http_object! {
         /// from `superseded_by`, which is one claim's link to its replacement.
         /// Read `unspecified` as "this server said nothing", never as `current`.
         pub state: String,
-        pub event_at_unix_nanos: u64,
+        pub event_at_unix_nanos: Option<u64>,
         /// When an event happened as its source states it (`"T10:05"`,
         /// `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an
         /// instant; `None` for a claim that is no event or states no time.
         #[serde(default)]
         pub event_time: Option<String>,
-        pub valid_from_unix_nanos: u64,
-        pub valid_to_unix_nanos: u64,
+        pub valid_from_unix_nanos: Option<u64>,
+        pub valid_to_unix_nanos: Option<u64>,
+        pub assertion_times: Vec<RecallCitedAssertionTime>,
         pub tombstoned: bool,
         /// Evidence memory IDs as decimal strings.
         pub evidence: Vec<String>,
