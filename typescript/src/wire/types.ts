@@ -3621,8 +3621,9 @@ export type DeclaredAgentView = (typeof declaredAgents)[number];
 export type IdentityRuleView = (typeof identityRules)[number];
 
 /** How a filler's referent was decided: declared by the source context,
- * named by the composer, bound by an identity rule, or left unresolved (the
- * filler is the cited words). */
+ * named by the composer, bound by an identity rule, or `generic` (no
+ * individual is meant; the filler is the cited words, a kind or generic
+ * mention). */
 export type ReferenceResolutionView =
   | { basis: "declared"; agent: DeclaredAgentView }
   | { basis: "composer" }
@@ -4179,7 +4180,9 @@ const detectFailures = [
   "limit_exceeded",
 ] as const;
 /** `provider` is a permanent provider refusal, terminal on the first
- * failure; `unavailable` is a transient provider failure that retries. */
+ * failure; `unavailable` is a transient provider failure that retries;
+ * `declined` is a served call whose reply holds no composition, and the memory
+ * settles with no facts from that window. */
 const composeFailures = [
   "deferred",
   "deadline",
@@ -4187,6 +4190,7 @@ const composeFailures = [
   "unavailable",
   "invalid_output",
   "limit_exceeded",
+  "declined",
 ] as const;
 const admitFailures = ["deferred", "deadline", "stale_attempt", "owner_refused"] as const;
 const admissionReasons = [
@@ -6491,7 +6495,6 @@ function decodeCitedAssertionTime(value: unknown): CitedAssertionTime {
     recordedAtUnixNanos: asU64(field(m, "recorded_at_unix_nanos")),
   };
 }
-/** One claim a recalled memory evidences, attributed to its holder. */
 function decodeCitedAssertionTimes(m: Map<string, unknown>): CitedAssertionTime[] {
   return m.has("assertion_times")
     ? asArray(m.get("assertion_times")).map(decodeCitedAssertionTime)
@@ -6502,7 +6505,7 @@ function encodeCitedAssertionTimes(times: CitedAssertionTime[] | undefined): [st
   return times?.length ? [["assertion_times", times.map(encodeCitedAssertionTime)]] : [];
 }
 
-
+/** One claim a recalled memory evidences, attributed to its holder. */
 export interface HitClaim {
   /** The entity the claim is about or that holds the value; `null` when the
    * subject is not a resolved entity. */

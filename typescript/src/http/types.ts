@@ -2875,14 +2875,17 @@ export interface AdmissionDiagnostic {
 type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
 type DetectFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
 /** `provider` is a permanent provider refusal, terminal on the first failure;
- * `unavailable` is a transient provider failure that retries. */
+ * `unavailable` is a transient provider failure that retries; `declined` is a
+ * served call whose reply holds no composition, and the memory settles with no
+ * facts from that window. */
 type ComposeFailure =
   | "deferred"
   | "deadline"
   | "provider"
   | "unavailable"
   | "invalid_output"
-  | "limit_exceeded";
+  | "limit_exceeded"
+  | "declined";
 
 export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
   { findings: Findings },

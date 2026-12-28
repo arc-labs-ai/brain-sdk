@@ -1685,7 +1685,7 @@ describe("write assertion contracts", () => {
       reference,
     });
     const references = [
-      { span: { start: 4, end: 7 }, label: "pro_form", resolution: { basis: "unresolved" } },
+      { span: { start: 4, end: 7 }, label: "described", resolution: { basis: "generic" } },
       { span: null, label: "speaker", resolution: { basis: "declared", agent: "creator" } },
       {
         span: { start: 13, end: 17 },
