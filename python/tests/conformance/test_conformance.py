@@ -1303,6 +1303,7 @@ def test_schema_rederivation_status_round_trip(
             "accepted_write_lsn": 7,
             "settled_through_lsn": 7,
             "settled": True,
+            "quiescent": True,
             "embedding_pending": 0,
             "extraction_pending": 0,
             "entity_resolution_pending": 0,
@@ -1310,8 +1311,10 @@ def test_schema_rederivation_status_round_trip(
             "lexical_publication_pending": 0,
             "statement_vectors_queued": 0,
             "statement_vectors_in_flight": 0,
+            "links_pending": 0,
             "auto_edges_pending": 0,
             "temporal_edges_pending": 0,
+            "consolidation_pending": 0,
             "failed_writes": 0,
             "first_failure": None,
             "latest_failure": None,
@@ -1331,6 +1334,7 @@ def test_schema_rederivation_status_round_trip(
     )
     status = decode_payload(t.SpaceStatusResponse, wire)
     assert status.settled is True
+    assert status.quiescent is True
     rebuild = status.schema_rederivation
     assert rebuild.schema_generation_id == generation
     assert (rebuild.state, rebuild.scan_complete) == (state, scan_complete)

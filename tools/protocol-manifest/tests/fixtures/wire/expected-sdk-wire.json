@@ -16814,6 +16814,11 @@
      "type": "bool"
     },
     {
+     "name": "quiescent",
+     "serde": {},
+     "type": "bool"
+    },
+    {
      "name": "embedding_pending",
      "serde": {},
      "type": "u64"
@@ -16849,12 +16854,22 @@
      "type": "u64"
     },
     {
+     "name": "links_pending",
+     "serde": {},
+     "type": "u64"
+    },
+    {
      "name": "auto_edges_pending",
      "serde": {},
      "type": "u64"
     },
     {
      "name": "temporal_edges_pending",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "consolidation_pending",
      "serde": {},
      "type": "u64"
     },

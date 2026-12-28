@@ -1246,6 +1246,7 @@ it.each([
         ["accepted_write_lsn", 7],
         ["settled_through_lsn", 7],
         ["settled", true],
+        ["quiescent", true],
         ["embedding_pending", 0],
         ["extraction_pending", 0],
         ["entity_resolution_pending", 0],
@@ -1253,8 +1254,10 @@ it.each([
         ["lexical_publication_pending", 0],
         ["statement_vectors_queued", 0],
         ["statement_vectors_in_flight", 0],
+        ["links_pending", 0],
         ["auto_edges_pending", 0],
         ["temporal_edges_pending", 0],
+        ["consolidation_pending", 0],
         ["failed_writes", 0],
         ["first_failure", null],
         ["latest_failure", null],
@@ -1264,7 +1267,12 @@ it.each([
       ]),
     );
     const status = decodeSpaceStatusResponse(bytes);
-    expect(status).toMatchObject({ settled: true, acceptedWriteLsn: 7n, settledThroughLsn: 7n });
+    expect(status).toMatchObject({
+      settled: true,
+      quiescent: true,
+      acceptedWriteLsn: 7n,
+      settledThroughLsn: 7n,
+    });
     expect(status.schemaRederivation).toEqual({
       schemaGenerationId,
       state,

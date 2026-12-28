@@ -15634,6 +15634,10 @@ class SpaceStatusResponse:
     accepted_write_lsn: int
     settled_through_lsn: int
     settled: bool
+    # Every write is settled and no derivation stage has work queued or in
+    # flight, consolidation and schema re-derivation included. Only work
+    # started by a later write or schema change makes it false again.
+    quiescent: bool
     # Writes whose memory still waits for its embedding.
     embedding_pending: int
     extraction_pending: int
@@ -15642,8 +15646,13 @@ class SpaceStatusResponse:
     lexical_publication_pending: int
     statement_vectors_queued: int
     statement_vectors_in_flight: int
+    # Memories queued for their similarity and temporal links.
+    links_pending: int
     auto_edges_pending: int
     temporal_edges_pending: int
+    # Memories queued for consolidation, including those a running pass holds
+    # until it commits.
+    consolidation_pending: int
     failed_writes: int
     first_failure: Optional[SpaceStatusFailure] = None
     latest_failure: Optional[SpaceStatusFailure] = None
@@ -15673,10 +15682,10 @@ class SpaceStatusResponse:
                 )
             elif name == "schema_rederivation":
                 values[name] = SchemaRederivationStatus.from_map(_as_map(m[name]))
-            elif name == "settled":
+            elif name in ("settled", "quiescent"):
                 value = m[name]
                 if type(value) is not bool:
-                    raise ValueError("settled must be a boolean")
+                    raise ValueError(f"{name} must be a boolean")
                 values[name] = value
             else:
                 values[name] = _wire_uint(m[name], name)

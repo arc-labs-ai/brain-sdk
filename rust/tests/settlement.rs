@@ -44,6 +44,7 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         accepted_write_lsn: if poll == 1 { TARGET } else { TARGET + 1 },
         settled_through_lsn: if poll == 1 { TARGET - 1 } else { TARGET },
         settled: false,
+        quiescent: false,
         embedding_pending: u64::from(!failed),
         extraction_pending: u64::from(!failed),
         entity_resolution_pending: 0,
@@ -51,8 +52,10 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         lexical_publication_pending: 0,
         statement_vectors_queued: 0,
         statement_vectors_in_flight: 0,
+        links_pending: 0,
         auto_edges_pending: 0,
         temporal_edges_pending: 0,
+        consolidation_pending: 0,
         failed_writes: u64::from(failed),
         first_failure: failure.clone(),
         latest_failure: failure,
@@ -72,8 +75,13 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
 }
 
 /// Reshapes a status body into brain-edge's JSON: write LSNs are decimal
-/// strings, counts stay numbers, and failure stage and cause are snake_case names.
+/// strings, counts stay numbers, failure stage and cause are snake_case names,
+/// and the native-only quiescence and backlog counters are absent.
 fn edge_status_json(body: &mut serde_json::Value) {
+    let fields = body.as_object_mut().expect("status body is an object");
+    for key in ["quiescent", "links_pending", "consolidation_pending"] {
+        fields.remove(key);
+    }
     for key in ["accepted_write_lsn", "settled_through_lsn"] {
         stringify_lsn(&mut body[key]);
     }

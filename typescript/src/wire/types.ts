@@ -1497,6 +1497,12 @@ export interface SpaceStatusResponse {
   acceptedWriteLsn: bigint;
   settledThroughLsn: bigint;
   settled: boolean;
+  /**
+   * Every write is settled and no derivation stage has work queued or in
+   * flight, consolidation and schema re-derivation included. Only work
+   * started by a later write or schema change makes it false again.
+   */
+  quiescent: boolean;
   /** Writes whose memory still waits for its embedding. */
   embeddingPending: bigint;
   extractionPending: bigint;
@@ -1505,8 +1511,12 @@ export interface SpaceStatusResponse {
   lexicalPublicationPending: bigint;
   statementVectorsQueued: bigint;
   statementVectorsInFlight: bigint;
+  /** Memories queued for their similarity and temporal links. */
+  linksPending: bigint;
   autoEdgesPending: bigint;
   temporalEdgesPending: bigint;
+  /** Memories queued for consolidation, including those a running pass holds until it commits. */
+  consolidationPending: bigint;
   failedWrites: bigint;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
@@ -1599,6 +1609,7 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["accepted_write_lsn", p.acceptedWriteLsn],
       ["settled_through_lsn", p.settledThroughLsn],
       ["settled", p.settled],
+      ["quiescent", p.quiescent],
       ["embedding_pending", p.embeddingPending],
       ["extraction_pending", p.extractionPending],
       ["entity_resolution_pending", p.entityResolutionPending],
@@ -1606,8 +1617,10 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["lexical_publication_pending", p.lexicalPublicationPending],
       ["statement_vectors_queued", p.statementVectorsQueued],
       ["statement_vectors_in_flight", p.statementVectorsInFlight],
+      ["links_pending", p.linksPending],
       ["auto_edges_pending", p.autoEdgesPending],
       ["temporal_edges_pending", p.temporalEdgesPending],
+      ["consolidation_pending", p.consolidationPending],
       ["failed_writes", p.failedWrites],
       ["first_failure", p.firstFailure === null ? null : encodeStatusFailure(p.firstFailure)],
       ["latest_failure", p.latestFailure === null ? null : encodeStatusFailure(p.latestFailure)],
@@ -1624,6 +1637,7 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     acceptedWriteLsn: asU64(field(m, "accepted_write_lsn")),
     settledThroughLsn: asU64(field(m, "settled_through_lsn")),
     settled: asBool(field(m, "settled")),
+    quiescent: asBool(field(m, "quiescent")),
     embeddingPending: asU64(field(m, "embedding_pending")),
     extractionPending: asU64(field(m, "extraction_pending")),
     entityResolutionPending: asU64(field(m, "entity_resolution_pending")),
@@ -1631,8 +1645,10 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     lexicalPublicationPending: asU64(field(m, "lexical_publication_pending")),
     statementVectorsQueued: asU64(field(m, "statement_vectors_queued")),
     statementVectorsInFlight: asU64(field(m, "statement_vectors_in_flight")),
+    linksPending: asU64(field(m, "links_pending")),
     autoEdgesPending: asU64(field(m, "auto_edges_pending")),
     temporalEdgesPending: asU64(field(m, "temporal_edges_pending")),
+    consolidationPending: asU64(field(m, "consolidation_pending")),
     failedWrites: asU64(field(m, "failed_writes")),
     firstFailure: asOpt(field(m, "first_failure"), decodeStatusFailure),
     latestFailure: asOpt(field(m, "latest_failure"), decodeStatusFailure),

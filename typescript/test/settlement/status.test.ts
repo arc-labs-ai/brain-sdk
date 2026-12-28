@@ -48,6 +48,7 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
     acceptedWriteLsn: poll === 1 ? TARGET : TARGET + 1n,
     settledThroughLsn: poll === 1 ? TARGET - 1n : TARGET,
     settled: false,
+    quiescent: false,
     embeddingPending: failed ? 0n : 1n,
     extractionPending: failed ? 0n : 1n,
     entityResolutionPending: 0n,
@@ -55,8 +56,10 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
     lexicalPublicationPending: 0n,
     statementVectorsQueued: 0n,
     statementVectorsInFlight: 0n,
+    linksPending: 0n,
     autoEdgesPending: 0n,
     temporalEdgesPending: 0n,
+    consolidationPending: 0n,
     failedWrites: failed ? 1n : 0n,
     firstFailure: failed ? failure : null,
     latestFailure: failed ? failure : null,
@@ -98,9 +101,16 @@ const HTTP_FAILURE_NAMES: Record<string, readonly string[]> = {
   cause: ["permanent_provider_failure", "retry_exhausted", "publication_failed", "invalid_data"],
 };
 
+/** The status fields brain-edge serves: the native quiescence verdict and its
+ * link and consolidation backlogs are not on the HTTP surface. */
+function edgeFields(status: SpaceStatusResponse) {
+  const { quiescent, linksPending, consolidationPending, ...served } = status;
+  return served;
+}
+
 function statusJson(status: SpaceStatusResponse): string {
   const jsonStatus = {
-    ...status,
+    ...edgeFields(status),
     schemaRederivation: { ...status.schemaRederivation, schemaGenerationId: "ab".repeat(32) },
   };
   return JSON.stringify(jsonStatus, (key, value) => {
@@ -113,7 +123,7 @@ function statusJson(status: SpaceStatusResponse): string {
 
 function httpStatus(status: SpaceStatusResponse): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(status).map(([key, value]) => [
+    Object.entries(edgeFields(status)).map(([key, value]) => [
       key,
       typeof value === "bigint" && !DECIMAL_LSN_FIELDS.has(key) ? Number(value) : value,
     ]),

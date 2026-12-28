@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 7e6e80f738921edfd59c94cb567b967a46565350
-date: 2026-12-26
-crates/brain-protocol/tests/conformance.rs sha256: b54f52125a8bca8ec110bb4c9a51c49d3c79549c69c84b01afa4e6ab31702e85
+commit: a0601b4435a95902ec331fdbea2508dccdb4ac9b
+date: 2026-12-29
+crates/brain-protocol/tests/conformance.rs sha256: 663828f9c3fa4f4be69bc6b2b34bec36ad10c662d3978e7e1ee54a965b865e06
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: d5ebb4aa6e96dd1114024c7465b61694639cb6e999636cd5afa553a5e71be434
-artifact inventory sha256: 2ee9f6c6abee989c70f503198c397e060bf1d649f480c230c7fd8638355302d3
+index.json sha256: fcbeed0e3b2ab46d55627681935ab5873aa46ed03e4dc38a1791e9cda5372668
+artifact inventory sha256: 47de215f1028069da701fbc48f2946a9311dc20bc6a5e8255683dbd36975bbc1
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 at the commit above. The inventory lists 523 artifacts across 261 cases.
@@ -109,7 +109,11 @@ journal notices.
 
 req_space_status and resp_space_status pin the settlement status operation
 (0x0060 / 0x00E0), including embedding_pending, processing_lag and
-processing_lag_budget. resp_encode, resp_encode_trace and
+processing_lag_budget, the links_pending and consolidation_pending backlogs,
+and `quiescent`, true only when every write is settled, every stage counter
+and processing_lag are zero and schema re-derivation is not running
+(resp_space_status is busy; resp_space_status_schema_rederivation is
+quiescent). resp_encode, resp_encode_trace and
 resp_encode_vector_direct pin the acknowledgement's processing_lag; the
 resp_recall cases and frame_recall_eos pin the frame's settled_through_lsn
 and accepted_write_lsn. The four resp_error_lifecycle_* cases pin the typed

@@ -8158,6 +8158,10 @@ pub struct SpaceStatusResponse {
     pub accepted_write_lsn: u64,
     pub settled_through_lsn: u64,
     pub settled: bool,
+    /// Every write is settled and no derivation stage has work queued or in
+    /// flight, consolidation and schema re-derivation included. Only work
+    /// started by a later write or schema change makes it false again.
+    pub quiescent: bool,
     /// Writes whose memory still waits for its embedding.
     pub embedding_pending: u64,
     pub extraction_pending: u64,
@@ -8166,8 +8170,13 @@ pub struct SpaceStatusResponse {
     pub lexical_publication_pending: u64,
     pub statement_vectors_queued: u64,
     pub statement_vectors_in_flight: u64,
+    /// Memories queued for their similarity and temporal links.
+    pub links_pending: u64,
     pub auto_edges_pending: u64,
     pub temporal_edges_pending: u64,
+    /// Memories queued for consolidation, including those a running pass
+    /// holds until it commits.
+    pub consolidation_pending: u64,
     pub failed_writes: u64,
     pub first_failure: Option<SpaceStatusFailure>,
     pub latest_failure: Option<SpaceStatusFailure>,
