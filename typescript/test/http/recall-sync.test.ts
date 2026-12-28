@@ -48,6 +48,7 @@ function recall(body: Record<string, unknown>, raw: Record<string, string> = {})
     memories: [],
     sets: [],
     paths: [],
+    checked_answer: null,
     settled_through_lsn: "0",
     accepted_write_lsn: "0",
     ...body,

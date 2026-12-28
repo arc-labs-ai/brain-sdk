@@ -114,6 +114,7 @@ describe("per-call abort signal", () => {
             memories: [],
             sets: [],
             paths: [],
+            checked_answer: null,
             settled_through_lsn: "0",
             accepted_write_lsn: "0",
           }),

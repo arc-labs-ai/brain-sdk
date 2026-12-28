@@ -29,10 +29,7 @@ import {
   isU32,
   decimalU64 as parseDecimalU64,
 } from "./json.js";
-import {
-  RECALL_CHECKED_STOP,
-  RECALL_RELATION_SLOT,
-} from "./names.js";
+import { RECALL_CHECKED_STOP, RECALL_RELATION_SLOT } from "./names.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.

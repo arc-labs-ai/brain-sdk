@@ -174,6 +174,7 @@ describe("enumerations", () => {
     const { client } = edge({
       sets: [],
       paths: [],
+      checked_answer: null,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "a_shape_from_tomorrow",
@@ -223,6 +224,7 @@ describe("enumerations", () => {
     const body = (degraded: string) => ({
       sets: [],
       paths: [],
+      checked_answer: null,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "passages",
@@ -244,6 +246,7 @@ describe("enumerations", () => {
     const body = (state: string) => ({
       sets: [],
       paths: [],
+      checked_answer: null,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "passages",
@@ -344,7 +347,14 @@ describe("enumerations", () => {
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
     const { client, sent } = edge(
       { ingested_at: "1" },
-      { memories: [], sets: [], paths: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      {
+        memories: [],
+        sets: [],
+        paths: [],
+        checked_answer: null,
+        settled_through_lsn: "0",
+        accepted_write_lsn: "0",
+      },
       {},
       {
         data: [],
@@ -387,6 +397,7 @@ describe("recall trace", () => {
       shape_disposition: "not_declared",
       sets: [],
       paths: [],
+      checked_answer: null,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       claims: [],
@@ -454,6 +465,7 @@ describe("receipt", () => {
         claims: [],
         sets: [],
         paths: [],
+        checked_answer: null,
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         receipt,

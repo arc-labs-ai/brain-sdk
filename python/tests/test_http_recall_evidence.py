@@ -21,6 +21,7 @@ from brain_db_sdk.http.types import (
     RecallEntityValue,
     RecallLiteralValue,
     RecallPathAnchor,
+    RecallPathClaimEvidence,
     RecallPathMemory,
     RecallPathPartial,
     RecallPremiseClaim,
@@ -50,6 +51,7 @@ def entity_claim() -> dict[str, Any]:
         "modality": "actual",
         "kind": "state",
         "event_at_unix_nanos": EVENT_TIME,
+        "assertion_times": [],
         "currency": "current",
         "sources": {"count": 1, "first": [{"memory_id": "1", "session_ordinal": 4}]},
     }
@@ -65,6 +67,7 @@ def literal_claim() -> dict[str, Any]:
         "modality": "possible",
         "kind": "event",
         "event_at_unix_nanos": None,
+        "assertion_times": [],
         "currency": "superseded",
         "sources": {
             "count": 4,
@@ -679,7 +682,7 @@ CLINIC = {"type": "literal", "text": "Northside Clinic"}
 
 def sees_edge(**overrides: Any) -> dict[str, Any]:
     return {
-        "statement": "33333333-3333-3333-3333-333333333333",
+        "evidence": {"type": "claim", "statement_id": "33333333-3333-3333-3333-333333333333"},
         "relation": {"class": "sense", "label": "sees"},
         "direction": "forward",
         "from": ADA,
@@ -723,7 +726,8 @@ def test_http_recall_paths_decode_with_their_completion_and_answer() -> None:
         RecallEntityRef(ADA["id"], "Ada", "person"), 0, False
     )
     (edge,) = complete.edges
-    assert (edge.statement, edge.direction) == ("33333333-3333-3333-3333-333333333333", "forward")
+    assert edge.evidence == RecallPathClaimEvidence("33333333-3333-3333-3333-333333333333")
+    assert edge.direction == "forward"
     assert edge.relation == RecallClaimRelation("sense", "sees")
     assert edge.from_ == RecallEntityRef(ADA["id"], "Ada", "person")
     assert edge.to == RecallLiteralValue("Northside Clinic")

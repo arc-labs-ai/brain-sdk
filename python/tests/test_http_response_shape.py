@@ -15,6 +15,7 @@ from brain_db_sdk.http.types import (
     RecallMemberHit,
     RecallMemberQuote,
     RecallPathAnchor,
+    RecallPathClaimEvidence,
     RecallPathEdge,
     RecallSetMember,
 )
@@ -33,6 +34,7 @@ def hit_claim() -> dict[str, Any]:
         "modality": "actual",
         "kind": "state",
         "event_at_unix_nanos": None,
+        "assertion_times": [],
         "currency": "current",
         "sources": {"count": 1, "first": [{"memory_id": "1", "session_ordinal": None}]},
     }
@@ -141,7 +143,7 @@ def test_path_anchor_must_hold_an_entity_ref() -> None:
 
 def test_path_edge_from_must_be_an_entity_ref() -> None:
     edge = {
-        "statement": "44444444-4444-4444-4444-444444444444",
+        "evidence": RecallPathClaimEvidence("44444444-4444-4444-4444-444444444444"),
         "relation": RecallClaimRelation("sense", "likes"),
         "direction": "forward",
         "to": RecallLiteralValue("tea"),

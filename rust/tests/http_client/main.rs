@@ -243,7 +243,7 @@ const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4
     "processing_lag":0"#;
 
 /// An empty `passages` `RecallResponseDto` body.
-const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
+const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"checked_answer":null,"memories":[],
     "shape_disposition":"not_declared","relevance":"matched","claims":[],"sets":[],"paths":[],"is_final":true,
     "cumulative_count":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#;
 
@@ -318,7 +318,7 @@ const INSPECT: &str = r#"{"memory_id":"1","text":"the kettle whistled",
       "total":null,"truncated":true},
     "statements":{"items":[{"id":"s1","subject":"e1","predicate":"whistled",
       "object":{"kind":"entity","id":"e2"},"polarity":"positive","kind":"event","confidence":0.9,"state":"current",
-      "valid_from":3,"valid_to":null,"superseded_by":null,"templated_questions":["What whistled?"]}],"total":1,"truncated":false},
+      "valid_from":3,"valid_to":null,"assertion_times":[],"superseded_by":null,"templated_questions":["What whistled?"]}],"total":1,"truncated":false},
     "entities":{"items":[{"id":"e1","name":"kettle","type_qname":"brain:Thing","kind":"thing","aliases":[]}],
       "total":1,"truncated":false},
     "questions":{"items":[{"ordinal":0,"text":"What whistled?","source":"hyde",
@@ -340,7 +340,7 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
   "created_at_unix_nanos":1,"updated_at_unix_nanos":2,"merged_into":null}],"count":1}"#;
 
 const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_label":null,
-  "symmetric":false,"evidence":{"count":1,"sources":[{"memory_id":"42","assertion_id":null}]},
+  "symmetric":false,"evidence":{"assertion_times":[],"count":1,"sources":[{"memory_id":"42","assertion_id":null}]},
   "from_entity":"e1","from_name":"Ada Lovelace","from_kind":"person",
   "to_entity":"e2","to_name":null,"to_kind":null,
   "record":{"confidence":0.9,"valid_from_unix_nanos":1,
@@ -349,7 +349,7 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_l
   "extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0},
   "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
 
-const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
+const STATEMENT: &str = r#"{"statement_id":"s1","assertion_times":[],"kind":"Fact","subject":"e1",
   "subject_name":"Ada Lovelace","subject_kind":"person",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"object_name":"Charles Babbage",
   "object_kind":null,"polarity":"negative","confidence":0.9,
@@ -358,11 +358,11 @@ const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "tombstoned":false}"#;
 
 const STATEMENTS: &str = r#"{"statements":[
-  {"statement_id":"s1","kind":"Fact","subject":"e1","predicate":"knows",
+  {"statement_id":"s1","assertion_times":[],"kind":"Fact","subject":"e1","predicate":"knows",
    "object":{"kind":"entity","id":"e2"},"polarity":"positive","confidence":0.9,"state":"current",
    "evidence":["42"],"event_at_unix_nanos":1,
    "valid_from_unix_nanos":2,"valid_to_unix_nanos":0,"tombstoned":false},
-  {"statement_id":"s2","kind":"Preference","subject":"e1","predicate":"drinks",
+  {"statement_id":"s2","assertion_times":[],"kind":"Preference","subject":"e1","predicate":"drinks",
    "object":{"kind":"value","value":{"type":"text","value":"tea"}},"polarity":"positive","confidence":0.8,
    "state":"superseded","evidence":[],"event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
@@ -373,7 +373,7 @@ const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
 const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_at",
-  "open_label":null,"symmetric":false,"evidence":{"count":0,"sources":[]},
+  "open_label":null,"symmetric":false,"evidence":{"assertion_times":[],"count":0,"sources":[]},
   "from_entity":"e1","to_entity":"e2",
   "record":{"confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"properties":"0badc0de",
@@ -381,7 +381,7 @@ const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_a
   "extractor_id":4,"extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0,
   "tombstoned":false},"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
 
-const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
+const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","assertion_times":[],"kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"polarity":"positive","confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "evidence":[],
@@ -2436,7 +2436,7 @@ async fn relation_list_carries_the_projected_label_predicate_symmetry_and_source
             "open_label":{{"text":"is the lead at","definition":"holds a leading position",
                 "role":{{"slot":"qualifier","name":"organization"}},"predicate_id":9}},
             "symmetric":true,
-            "evidence":{{"count":40,"sources":[
+            "evidence":{{"assertion_times":[],"count":40,"sources":[
                 {{"memory_id":"42","assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}}}},
                 {{"memory_id":"43","assertion_id":null}}]}},
             "from_entity":"e1","to_entity":"e2",
@@ -2585,7 +2585,7 @@ async fn recall_sends_only_contract_keys() {
 async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detail() {
     let edge = mock_edge(vec![(
         200,
-        r#"{"shape":"singular","evidence_complete":true,
+        r#"{"shape":"singular","evidence_complete":true,"checked_answer":null,
             "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"Arrived yesterday.",
               "attachments":[{"text":"a red kite over the beach","media_type":"image/jpeg"},
                 {"text":"ticket stub","media_type":"image/png"}],
@@ -2600,7 +2600,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
                 "subject_text":"Ada","relation":{"class":"property","label":"lives in","cardinality":"one"},
                 "value":{"type":"entity","entity":{"id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7e","name":"Lisbon","kind":"place"},"classes":["city"]},
                 "polarity":"positive","modality":"actual","kind":"state",
-                "event_at_unix_nanos":1700000000000000000,"currency":"current",
+                "event_at_unix_nanos":1700000000000000000,"assertion_times":[],"currency":"current",
                 "sources":{"count":1,"first":[{"memory_id":"340282366920938463463374607431768211455","session_ordinal":null}]}}],
               "salience_initial":0.4,
               "lsn":"11","flags":1,"consolidated_at_unix_nanos":null,
@@ -2617,7 +2617,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "edges_out_count":1,"edges_in_count":0}],
             "shape_disposition":"honoured","relevance":"matched",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
-            "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
+            "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d","assertion_times":[],
               "object_label":"Lisbon","state":"current","polarity":"positive","tier":"asserted","confidence":0.8,
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
@@ -3130,10 +3130,10 @@ async fn graph_fetch_keeps_relation_identity_statements_and_node_kinds() {
               "entity_kind":null,"state":"contested"}],
             "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","relation_id":"r1",
               "relation_type":"knows","open_label":null,"symmetric":true,
-              "evidence":{"count":2,"sources":[]},
+              "evidence":{"assertion_times":[],"count":2,"sources":[]},
               "polarity":"negative","modality":"permitted","recurrence":"single"},
               {"from_id":"n1","to_id":"n3","kind":"has_statement","label":"salary",
-               "statement":{"statement_id":"n3","predicate":"brain:salary--01","state":"contested",
+               "statement":{"statement_id":"n3","assertion_times":[],"predicate":"brain:salary--01","state":"contested",
                  "polarity":"negative"}},
               {"from_id":"m1","to_id":"m2","kind":"supersedes","label":"supersedes"}]}"#,
     )])
@@ -3308,6 +3308,7 @@ async fn traversal_walks_in_step_order_with_identity_direction_and_reached_nodes
             text: "coaches".into(),
             definition: "provides regular training".into(),
             role: None,
+            source_role: None,
             predicate_id: None,
         })
     );

@@ -130,6 +130,7 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "cumulative_count": 0,
         "settled_through_lsn": "0",
         "accepted_write_lsn": "0",
+        "checked_answer": None,
         **overrides,
     }
 

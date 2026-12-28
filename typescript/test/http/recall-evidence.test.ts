@@ -19,6 +19,7 @@ const entityClaim = {
   modality: "actual",
   kind: "state",
   event_at_unix_nanos: "__EVENT__",
+  assertion_times: [],
   currency: "current",
   sources: { count: 1, first: [{ memory_id: "170", session_ordinal: 4 }] },
 };
@@ -32,6 +33,7 @@ const literalClaim = {
   modality: "possible",
   kind: "event",
   event_at_unix_nanos: null,
+  assertion_times: [],
   currency: "superseded",
   sources: {
     count: 4,
@@ -93,6 +95,7 @@ function body(memories: unknown[], sets: unknown[], omitted: string[] = [], path
     memories,
     sets,
     paths,
+    checked_answer: null,
     settled_through_lsn: "0",
     accepted_write_lsn: "0",
     trace: { diagnostics: { omitted_evidence: omitted } },
@@ -127,6 +130,7 @@ describe("HTTP recall evidence", () => {
         modality: "actual",
         kind: "state",
         eventAtUnixNanos,
+        assertionTimes: [],
         currency: "current",
         sources: { count: 1, first: [{ memoryId: "170", sessionOrdinal: 4 }] },
       },
@@ -139,6 +143,7 @@ describe("HTTP recall evidence", () => {
         modality: "possible",
         kind: "event",
         eventAtUnixNanos: null,
+        assertionTimes: [],
         currency: "superseded",
         sources: {
           count: 4,
@@ -481,6 +486,7 @@ describe("HTTP recall evidence", () => {
         memories: [],
         sets: [],
         paths: [],
+        checked_answer: null,
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         premise,
@@ -605,7 +611,7 @@ describe("HTTP recall paths", () => {
   const vet = { id: "22222222-2222-2222-2222-222222222222", name: "Dr. Lee", kind: "person" };
   const clinic = { type: "literal", text: "Northside Clinic" };
   const sees = {
-    statement: "33333333-3333-3333-3333-333333333333",
+    evidence: { type: "claim", statement_id: "33333333-3333-3333-3333-333333333333" },
     relation: { class: "sense", label: "sees" },
     direction: "forward",
     from: ada,
@@ -613,7 +619,7 @@ describe("HTTP recall paths", () => {
     memories: [{ memory_id: "170", quote: "Ada sees Dr. Lee" }],
   };
   const worksAt = {
-    statement: "44444444-4444-4444-4444-444444444444",
+    evidence: { type: "claim", statement_id: "44444444-4444-4444-4444-444444444444" },
     relation: { class: "declared", label: "works_at" },
     direction: "backward",
     from: vet,
@@ -648,6 +654,7 @@ describe("HTTP recall paths", () => {
       memories: [],
       sets: [],
       paths,
+      checked_answer: null,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       ...extra,

@@ -1245,7 +1245,7 @@ def test_traversal_steps_follow_walk_order_and_name_each_relation(
     assert declared.relation_id == "00000000-0000-0000-0000-000000000011"
     assert (declared.relation_type, declared.open_label) == ("org:works_at", None)
     assert declared.symmetric is False
-    assert declared.evidence == RelationEvidence(1, [RelationSource("42", None)])
+    assert declared.evidence == RelationEvidence(1, [RelationSource("42", None)], ())
     assert declared.recurrence == Recurrence.RECURRING
     assert opened.symmetric is True
     assert opened.open_label == OpenRelationLabel("coaches", "provides regular training")
@@ -1372,7 +1372,7 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
                         "relation_type": "knows",
                         "open_label": None,
                         "symmetric": True,
-                        "evidence": {"count": 2, "sources": []},
+                        "evidence": {"count": 2, "sources": [], "assertion_times": []},
                         "polarity": "negative",
                         "modality": "permitted",
                         "recurrence": "single",
@@ -1402,7 +1402,7 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
     assert (relation.from_id, relation.to_id) == ("ent-1", "ent-2")
     assert (relation.polarity, relation.modality) == (Polarity.NEGATIVE, Modality.PERMITTED)
     assert (relation.relation_type, relation.symmetric, relation.label) == ("knows", True, None)
-    assert relation.evidence == RelationEvidence(2, [])
+    assert relation.evidence == RelationEvidence(2, [], ())
     assert (mention.polarity, mention.modality, mention.statement) == (None, None, None)
     assert has_statement.statement == GraphStatement(
         "stmt-1", "brain:salary--1a2b3c4d5e6f7081", "contested", Polarity.NEGATIVE
@@ -1565,6 +1565,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
                 "state": "current",
                 "valid_from": 4,
                 "valid_to": None,
+                "assertion_times": [],
                 "superseded_by": None,
                 "templated_questions": ["What color is the sky?"],
             }
@@ -1580,6 +1581,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
                 "object": "entity-2",
                 "valid_from": 4,
                 "valid_to": None,
+                "assertion_times": [],
                 "state": "active",
                 "polarity": "negative",
             }
@@ -2163,6 +2165,7 @@ def _statement_with(obj: dict) -> dict:
         "valid_from_unix_nanos": 2,
         "valid_to_unix_nanos": 3,
         "tombstoned": False,
+        "assertion_times": [],
     }
 
 
@@ -2364,7 +2367,11 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
                 "relation_type": "works_at",
                 "open_label": None,
                 "symmetric": False,
-                "evidence": {"count": 1, "sources": [{"memory_id": "42", "assertion_id": None}]},
+                "evidence": {
+                    "count": 1,
+                    "sources": [{"memory_id": "42", "assertion_id": None}],
+                    "assertion_times": [],
+                },
                 "from_entity": "ent-1",
                 "from_name": "Ada Lovelace",
                 "from_kind": "person",
@@ -2397,7 +2404,7 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
     record = rel.record
     assert (rel.from_name, rel.from_kind) == ("Ada Lovelace", "person")
     assert (rel.to_name, rel.to_kind) == (None, None)
-    assert rel.evidence == RelationEvidence(1, [RelationSource("42", None)])
+    assert rel.evidence == RelationEvidence(1, [RelationSource("42", None)], ())
     assert record.properties == "0badc0de"
     assert (record.version, record.supersedes, record.superseded_by) == (2, "rel-1", None)
     assert record.chain_root == "rel-1"
@@ -4462,7 +4469,11 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
         "relation_type": "works_at",
         "open_label": None,
         "symmetric": False,
-        "evidence": {"count": 1, "sources": [{"memory_id": "41", "assertion_id": None}]},
+        "evidence": {
+            "count": 1,
+            "sources": [{"memory_id": "41", "assertion_id": None}],
+            "assertion_times": [],
+        },
         "from_entity": "ent-1",
         "from_name": "Ada Lovelace",
         "from_kind": "person",
@@ -4493,6 +4504,7 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
                 },
                 {"memory_id": "43", "assertion_id": None},
             ],
+            "assertion_times": [],
         },
         "from_entity": "ent-1",
         "from_name": "Ada Lovelace",
@@ -4553,7 +4565,7 @@ def test_http_inspected_question_carries_asked_and_how_each_referent_was_decided
             "label": "described",
             "resolution": {"basis": "generic"},
         },
-        {"span": None, "label": "a_future_label", "resolution": {"basis": "a_future_basis"}},
+        {"span": None, "label": "a_future_label", "resolution": {"basis": "composer"}},
         None,
     ]
     row = AssertionInspectRow.from_dict(
@@ -4581,6 +4593,13 @@ def test_http_inspected_question_carries_asked_and_how_each_referent_was_decided
         FillerReference(None, "named", {"basis": "composer"}),
         FillerReference(Span(0, 3), "named", {"basis": "identity", "rule": "short_form"}),
         FillerReference(Span(0, 3), "described", {"basis": "generic"}),
-        FillerReference(None, "unknown", {"basis": "unknown"}),
+        FillerReference(None, "unknown", {"basis": "composer"}),
         None,
     ]
+
+
+def test_a_filler_reference_with_an_unrecognised_basis_is_refused() -> None:
+    with pytest.raises(ValueError, match="a_future_basis"):
+        FillerReference.from_dict(
+            {"span": None, "label": "named", "resolution": {"basis": "a_future_basis"}}
+        )

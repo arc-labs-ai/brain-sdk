@@ -19,6 +19,7 @@ function claim(overrides: Record<string, unknown> = {}) {
     modality: "actual",
     kind: "state",
     event_at_unix_nanos: null,
+    assertion_times: [],
     currency: "current",
     sources: { count: 1, first: [{ memory_id: "170", session_ordinal: null }] },
     ...overrides,
@@ -38,7 +39,7 @@ function recallSet(overrides: Record<string, unknown> = {}) {
 
 function edge(overrides: Record<string, unknown> = {}) {
   return {
-    statement: "33333333-3333-3333-3333-333333333333",
+    evidence: { type: "claim", statement_id: "33333333-3333-3333-3333-333333333333" },
     relation: { class: "sense", label: "sees" },
     direction: "forward",
     from: ada,
@@ -75,6 +76,7 @@ function recall(response: { claims?: unknown[]; sets?: unknown[]; paths?: unknow
     ],
     sets: response.sets ?? [],
     paths: response.paths ?? [],
+    checked_answer: null,
     settled_through_lsn: "0",
     accepted_write_lsn: "0",
   });

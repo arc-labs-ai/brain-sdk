@@ -268,6 +268,7 @@ describe("routing and auth", () => {
         answer_kind: "none",
         memories: [],
         sets: [],
+        checked_answer: null,
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
@@ -1000,7 +1001,7 @@ describe("supersession, provenance and merge redirects", () => {
       [
         200,
         `{
-                "shape":"passages","evidence_complete":true,"memories":[],"sets":[],"paths":[],
+                "shape":"passages","evidence_complete":true,"memories":[],"sets":[],"paths":[],"checked_answer":null,
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615",
                 "trace":{
                     "retrievers": [],
@@ -1055,6 +1056,7 @@ describe("supersession, provenance and merge redirects", () => {
       "acceptedWriteLsn",
       {
         sets: [],
+        checked_answer: null,
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "18446744073709551616",
@@ -1063,7 +1065,7 @@ describe("supersession, provenance and merge redirects", () => {
   ] as const)(
     "rejects a recall answer whose %s watermark is absent or malformed",
     async (field, marks) => {
-      replies = [[200, { answer_kind: "none", memories: [], ...marks }]];
+      replies = [[200, { answer_kind: "none", memories: [], checked_answer: null, ...marks }]];
       await expect(client.recall({ query: "kettle" })).rejects.toMatchObject({
         status: 0,
         code: "protocol",
@@ -1080,6 +1082,7 @@ describe("supersession, provenance and merge redirects", () => {
           answer_kind: "none",
           memories: [],
           sets: [],
+          checked_answer: null,
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -1091,6 +1094,7 @@ describe("supersession, provenance and merge redirects", () => {
           answer_kind: "none",
           memories: [],
           sets: [],
+          checked_answer: null,
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -1108,6 +1112,7 @@ describe("supersession, provenance and merge redirects", () => {
       answer_kind: "none",
       memories: [],
       sets: [],
+      checked_answer: null,
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -1205,6 +1210,7 @@ describe("write assertion contracts", () => {
           shape: "passages",
           evidence_complete: true,
           sets: [],
+          checked_answer: null,
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -2250,6 +2256,7 @@ describe("retry", () => {
           answer_kind: "none",
           memories: [],
           sets: [],
+          checked_answer: null,
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",

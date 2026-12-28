@@ -9,7 +9,8 @@
           "symmetric": false,
           "evidence": {
             "count": 1,
-            "sources": [{ "memory_id": "42", "assertion_id": null }]
+            "sources": [{ "memory_id": "42", "assertion_id": null }],
+            "assertion_times": []
           },
           "from": "00000000-0000-0000-0000-000000000001",
           "to": "00000000-0000-0000-0000-000000000002",
@@ -29,7 +30,7 @@
             "predicate_id": null
           },
           "symmetric": true,
-          "evidence": { "count": 0, "sources": [] },
+          "evidence": { "count": 0, "sources": [], "assertion_times": [] },
           "from": "00000000-0000-0000-0000-000000000002",
           "to": "00000000-0000-0000-0000-000000000003",
           "direction": "reverse",
@@ -59,7 +60,8 @@
                   "ordinal": 2
                 }
               }
-            ]
+            ],
+            "assertion_times": []
           },
           "from": "00000000-0000-0000-0000-000000000003",
           "to": "00000000-0000-0000-0000-000000000004",
