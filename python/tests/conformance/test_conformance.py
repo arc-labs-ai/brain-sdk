@@ -874,20 +874,69 @@ def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() ->
         decode_diagnostic_path("unresolved_reference", None)
 
 
+def _inspect_receipt_with_compose_path(path: str) -> bytes:
+    raw = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    compose = raw["assertion_inspect"]["receipt"]["compose"]["completed"]
+    compose["outcomes"]["rows"][1]["outcome"]["rejected"]["path"] = path
+    return to_cbor(raw)
+
+
 @pytest.mark.parametrize(
     "path",
     [
         "facts[0].property.known",
         "facts[0].predicate.symmetric",
+        "facts[0].predicate.text",
+        "facts[0].holding",
+        "facts[0].time.rule",
+        "facts[0].time.approximate",
         "facts[0].value_time.precision",
+        "facts[0].value_time.rule",
+        "facts[0].value_time.approximate",
         "facts[0].roles[2].name",
         "facts[0].roles[2].kind",
+        "facts[0].roles[2].holder",
+        "facts[0].roles[2].class",
+        "facts[0].roles[2].quantity",
+        "facts[0].roles[2].flag",
+        "facts[511].circumstances[65535].quantity",
     ],
 )
 def test_compose_paths_follow_the_engine_field_grammar(path: str) -> None:
-    from brain_db_sdk._assertion_receipt import decode_fact_field_path
+    encoded = _inspect_receipt_with_compose_path(path)
+    inspected = decode_payload(t.MemoryInspectResponse, encoded)
+    view = inspected.assertion_inspect
+    assert view is not None and view.receipt is not None
+    compose = view.receipt.compose
+    assert isinstance(compose, dict) and "completed" in compose
+    assert compose["completed"]["outcomes"].rows[1]["outcome"] == {
+        "rejected": {"reason": "malformed_time", "path": path}
+    }
+    reencoded = encode_payload(inspected)
+    assert from_cbor(reencoded) == from_cbor(encoded)
+    assert decode_payload(t.MemoryInspectResponse, reencoded) == inspected
 
-    assert decode_fact_field_path(path) == path
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "facts[512].holding",
+        "facts[00].holding",
+        "facts[0].holding.kind",
+        "facts[0].value_time.anchor",
+        "facts[0].roles[02].holder",
+        "facts[0].roles[65536].quantity",
+        "facts[0].roles.quantity",
+        "facts[0].circumstances[0].holder",
+        "facts[0].predicate[0].text",
+        "facts[0].holding\n",
+        "facts[０].holding",
+    ],
+)
+def test_compose_paths_refuse_invalid_locations_in_inspect_receipts(path: str) -> None:
+    with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body") as error:
+        decode_payload(t.MemoryInspectResponse, _inspect_receipt_with_compose_path(path))
+    assert str(error.value.__cause__) == "invalid compose fact field path"
 
 
 def test_a_declared_utterance_round_trips_and_an_undeclared_one_is_omitted() -> None:
@@ -1983,6 +2032,61 @@ def test_event_count_witnesses_keep_full_width_u128_memory_ids() -> None:
     assert encode_payload(frame) == raw
     with pytest.raises(ValueError, match="memory_id"):
         t.EventWitness.from_map({"memory_id": b"\x01" * 16, "span": {"start": 0, "end": 1}})
+
+
+def test_local_recall_wire_preserves_sparse_and_checked_selectors() -> None:
+    request = RecallBuilder("scope membership").build()
+    raw = encode_payload(request)
+    assert "want" not in from_cbor(raw)
+    assert decode_payload(t.RecallRequest, raw).want is None
+
+    selected = RecallBuilder("scope membership").want(t.WantWire.CHECKED_COUNT).build()
+    raw_selected = encode_payload(selected)
+    assert from_cbor(raw_selected)["want"] == 6
+    assert decode_payload(t.RecallRequest, raw_selected).want == t.WantWire.CHECKED_COUNT
+
+    with pytest.raises(ProtocolError, match="invalid RecallRequest body") as removed:
+        decode_payload(t.RecallRequest, to_cbor(from_cbor(raw) | {"want": 7}))
+    assert "unknown WantWire discriminant: 7" in str(removed.value.__cause__)
+
+
+def test_checked_recall_sdk() -> None:
+    request = RecallBuilder("scope membership").want(t.WantWire.CHECKED_COUNT).build()
+    assert decode_payload(t.RecallRequest, encode_payload(request)).want == 6
+    source_id = (1 << 100) | 0x1234
+    count = (1 << 54) | 1
+    first = t.RecallResponseFrame(is_final=False)
+    final = t.RecallResponseFrame(
+        is_final=True,
+        checked_answer={"status": "count", "count": count, "sources": [source_id]},
+    )
+    raw = encode_payload(final)
+    assert from_cbor(raw)["checked_answer"] == final.checked_answer
+    reply = decode_payload(t.RecallResponseFrame, raw)
+    assert encode_payload(reply) == raw
+    assembled = t.RecallAnswer.from_frames([first, reply])
+    assert assembled.checked_answer == final.checked_answer
+    assert not assembled.is_empty
+    assert "checked_answer" not in from_cbor(encode_payload(first))
+    assert t.RecallAnswer.from_frames([first]).is_empty
+
+    reply.checked_answer = {
+        "status": "list",
+        "rows": [t.CheckedRow({"kind": "boolean", "value": True}, [source_id])],
+    }
+    assert decode_payload(t.RecallResponseFrame, encode_payload(reply)) == reply
+    reply.checked_answer = {"status": "incomplete", "reason": "page_budget"}
+    assert decode_payload(t.RecallResponseFrame, encode_payload(reply)) == reply
+
+    over_limit = {"status": "count", "count": 1, "sources": [source_id] * 11}
+    with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as oversized:
+        decode_payload(
+            t.RecallResponseFrame, to_cbor(final.to_map() | {"checked_answer": over_limit})
+        )
+    assert "checked sources" in str(oversized.value.__cause__)
+    with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as early:
+        decode_payload(t.RecallResponseFrame, to_cbor(final.to_map() | {"is_final": False}))
+    assert "final non-event" in str(early.value.__cause__)
 
 
 def test_a_transient_provider_failure_reads_as_unavailable() -> None:

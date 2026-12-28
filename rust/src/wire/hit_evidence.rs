@@ -503,12 +503,13 @@ impl From<SetView> for SetViewFields {
     }
 }
 
-/// One cue span of a set: the ways its words bound, and whether the read
-/// dropped it because no set satisfies it beside the others.
+/// One cue span of a set and its bound readings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetSpanWire {
     pub readings: Vec<SetReadingWire>,
+    /// True only after a complete check finds no admitted member satisfying
+    /// this span together with the kept spans.
     pub relaxed: bool,
     /// The holder's occurrences under the span's readings; omitted for
     /// holdings and facts.

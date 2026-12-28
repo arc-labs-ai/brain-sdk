@@ -278,10 +278,8 @@ http_object! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum RecallDegraded {
-        /// The embedding endpoint has not verified the deployment's vector space
-        /// or is unreachable, so the query was not embedded and the answer was
-        /// read without the semantic lane: term, entity and structured matches
-        /// only. A later recall reads the full pipeline once the endpoint answers.
+        /// The cue has no eligible cached query vector. Recall uses local term,
+        /// entity and structured matches without the semantic lane.
         SemanticUnavailable,
         /// The walk of the query's chain of relations stopped at the deadline
         /// before its last relation: `paths` includes partial ones stopped at
@@ -1218,8 +1216,7 @@ http_object! {
         pub assembly: RecallTraceAssembly,
         pub resolution: RecallTraceResolution,
         pub embed: RecallTraceEmbed,
-        /// The graph walk of a recall that planned a chain of relations; `None`
-        /// otherwise.
+        /// Discovery graph walk trace when one ran. Checked paths omit this trace.
         #[serde(default)]
         pub walk: Option<RecallTraceWalk>,
     }
@@ -1632,24 +1629,22 @@ http_object! {
 }
 
 http_object! {
-    /// The cue and query embeds.
+    /// The cache-only query vector lookup in a traced recall.
     #[derive(Clone, Debug, PartialEq)]
     pub struct RecallTraceEmbed {
+        /// Zero for RECALL.
         pub cue_latency_ms: f64,
+        /// Wall-time of the local query vector cache lookup, in milliseconds.
         pub query_latency_ms: f64,
-        /// The query vector is the cue vector, so the query side embedded nothing.
+        /// False for RECALL.
         pub query_reused_cue: bool,
-        /// The query embed was still open at the deployment's hedge delay and sent
-        /// its one duplicate request; `query_latency_ms` covers both.
+        /// False for RECALL.
         #[serde(default)]
         pub query_hedge_fired: bool,
-        /// The query vector came from the hedge rather than the first request.
-        /// Never true unless `query_hedge_fired` is.
+        /// False for RECALL.
         #[serde(default)]
         pub query_hedge_won: bool,
-        /// The query went unembedded because the embedding endpoint has not
-        /// verified the vector space or is unreachable, so the semantic lane did
-        /// not run.
+        /// Whether no eligible cached query vector was available for the cue.
         pub semantic_unavailable: bool,
     }
 }
@@ -2713,11 +2708,12 @@ http_object! {
 }
 
 http_object! {
-    /// One cue span of a set: the ways its words bound, and whether the read
-    /// dropped it because no set satisfies it beside the others.
+    /// One cue span of a set and its bound readings.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct RecallSetSpan {
         pub readings: Vec<RecallSetReading>,
+        /// True only after a complete check finds no admitted member satisfying
+        /// this span together with the kept spans.
         pub relaxed: bool,
         /// The holder's occurrences under the span's readings; the key is absent
         /// for holdings and facts, and an explicit `null` is refused.
@@ -2912,8 +2908,8 @@ http_object! {
     }
 }
 
-/// One graph path the query's chain of relations walked from a subject it
-/// binds.
+/// One discovery or checked path through a chain of relations from a bound
+/// subject. A checked path carries one admitted source from the response per edge.
 ///
 /// A complete path answers with the far end of its last edge. A partial path
 /// answers nothing and lists exactly the `reached` edges it crossed; only a
@@ -3001,8 +2997,8 @@ impl RecallPath {
         self.completion
     }
 
-    /// The product of the path's edge weights: how well stored evidence
-    /// supports it, never how similar it is to the query.
+    /// For discovery, the product of edge weights measures evidence support.
+    /// A checked path has score zero because its proof is unranked.
     #[must_use]
     pub const fn score(&self) -> f32 {
         self.score
@@ -3252,10 +3248,9 @@ http_object! {
         /// What each holder the query binds has under the spans its cue bound.
         /// These sets come from the final frame and are bounded by the response byte budget.
         pub sets: Vec<RecallSet>,
-        /// The graph paths the query's chain of relations walked from the
-        /// subjects it binds, from the final frame: at most
-        /// [`MAX_RECALL_PATHS`], complete paths before partial ones, each group
-        /// by descending score; empty when the recall walked no chain.
+        /// Discovery paths or one complete checked path from the final frame,
+        /// at most [`MAX_RECALL_PATHS`]. Discovery lists complete paths before
+        /// partial ones, each group by descending score.
         #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_PATHS>")]
         pub paths: Vec<RecallPath>,
         /// Cursor for the next page of a `set` answer's claims, lowercase hex;

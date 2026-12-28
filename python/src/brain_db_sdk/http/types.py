@@ -1173,9 +1173,11 @@ class RecallSetOccurrences:
 
 @dataclass(frozen=True)
 class RecallSetSpan:
-    """The readings of a cue span and whether the read dropped it."""
+    """A cue span and its bound readings."""
 
     readings: tuple[RecallSetReading, ...]
+    # True only after a complete check finds no admitted member satisfying
+    # this span together with the kept spans.
     relaxed: bool
     occurrences: RecallSetOccurrences | None
 
@@ -1474,8 +1476,8 @@ def _recall_path_completion(d: dict[str, Any]) -> RecallPathCompletion:
 
 @dataclass(frozen=True)
 class RecallPath:
-    """One graph path the query's chain of relations walked from a subject it
-    binds.
+    """One discovery or checked path through a chain of relations from a bound
+    subject. A checked path carries one admitted source from the response per edge.
 
     A complete path answers with the far end of its last edge. A partial path
     answers nothing and lists exactly the ``reached`` edges it crossed; only a
@@ -1491,8 +1493,8 @@ class RecallPath:
     #: partial one.
     answer: RecallClaimValue | None
     completion: RecallPathCompletion
-    #: The product of the path's edge weights: how well stored evidence
-    #: supports it, never how similar it is to the query.
+    #: For discovery, the product of edge weights measures evidence support.
+    #: A checked path has score zero because its proof is unranked.
     score: float
     #: Edges read from a relation range with more rows than the walk's share.
     truncated_steps: int
@@ -1823,10 +1825,9 @@ class RecallResult(HttpMetadata):
     claims: list[RecallClaim]
     #: The members each holder has under the spans its cue bound, from the final frame.
     sets: list[RecallSet]
-    #: The graph paths the query's chain of relations walked from the subjects
-    #: it binds, from the final frame: at most ``MAX_RECALL_PATHS``, complete
-    #: paths before partial ones, each group by descending score; empty when
-    #: the recall walked no chain.
+    #: Discovery paths or one complete checked path from the final frame,
+    #: at most ``MAX_RECALL_PATHS``. Discovery lists complete paths before
+    #: partial ones, each group by descending score.
     paths: list[RecallPath]
     is_final: bool
     cumulative_count: int
@@ -7041,8 +7042,7 @@ class RecallTrace:
     embed: RecallTraceEmbed
     diagnostics: RecallTraceDiagnostics
     occurrence: RecallTraceOccurrence
-    #: The graph walk of a recall that planned a chain of relations; ``None``
-    #: otherwise.
+    #: Discovery graph walk trace when one ran. Checked paths omit this trace.
     walk: Optional[RecallTraceWalk] = None
 
     @classmethod

@@ -121,6 +121,7 @@ import {
   RecallHitFlags,
   SchemaScope,
   WireErrorCode,
+  WantWire,
   type AssertionInspectRow,
   type AssertionInspectView,
   type AssertionQuantity,
@@ -898,14 +899,67 @@ it("refuses a speech act at its path and reports an unresolved reference at the 
   expect(isDiagnosticPath("unresolved_reference", null)).toBe(false);
 });
 
+function inspectReceiptWithComposePath(path: string): Uint8Array {
+  const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+  const raw = fromCbor(bytes, true) as Map<string, unknown>;
+  const rawInspect = raw.get("assertion_inspect") as Map<string, unknown>;
+  const receipt = rawInspect.get("receipt") as Map<string, unknown>;
+  const compose = receipt.get("compose") as Map<string, unknown>;
+  const completed = compose.get("completed") as Map<string, unknown>;
+  const outcomes = completed.get("outcomes") as Map<string, unknown>;
+  const rows = outcomes.get("rows") as Map<string, unknown>[];
+  const outcome = rows[1]!.get("outcome") as Map<string, unknown>;
+  const rejected = outcome.get("rejected") as Map<string, unknown>;
+  rejected.set("path", path);
+  return toCbor(raw);
+}
+
 it.each([
   "facts[0].property.known",
   "facts[0].predicate.symmetric",
+  "facts[0].predicate.text",
+  "facts[0].holding",
+  "facts[0].time.rule",
+  "facts[0].time.approximate",
   "facts[0].value_time.precision",
+  "facts[0].value_time.rule",
+  "facts[0].value_time.approximate",
   "facts[0].roles[2].name",
   "facts[0].roles[2].kind",
-])("accepts the engine compose path %s", (path) => {
-  expect(isFactFieldPath(path)).toBe(true);
+  "facts[0].roles[2].holder",
+  "facts[0].roles[2].class",
+  "facts[0].roles[2].quantity",
+  "facts[0].roles[2].flag",
+  "facts[511].circumstances[65535].quantity",
+])("accepts the engine compose path %s in an inspect receipt", (path) => {
+  const bytes = inspectReceiptWithComposePath(path);
+  const inspected = decodeMemoryInspectResponse(bytes);
+  const compose = inspected.assertionInspect?.receipt?.compose;
+  if (compose?.kind !== "completed") throw new Error("expected completed compose");
+  expect(compose.outcomes.rows[1]?.outcome).toEqual({
+    kind: "rejected",
+    reason: "malformed_time",
+    path,
+  });
+  expectBytesEqual(encodeMemoryInspectResponse(inspected), bytes, path);
+});
+
+it.each([
+  "facts[512].holding",
+  "facts[00].holding",
+  "facts[0].holding.kind",
+  "facts[0].value_time.anchor",
+  "facts[0].roles[02].holder",
+  "facts[0].roles[65536].quantity",
+  "facts[0].roles.quantity",
+  "facts[0].circumstances[0].holder",
+  "facts[0].predicate[0].text",
+  "facts[0].holding\n",
+  "facts[０].holding",
+])("rejects the invalid compose path %s in an inspect receipt", (path) => {
+  expect(() => decodeMemoryInspectResponse(inspectReceiptWithComposePath(path))).toThrow(
+    "invalid compose fact field path",
+  );
 });
 
 it("round-trips a declared utterance and omits an undeclared one", () => {
@@ -1033,6 +1087,71 @@ it("decodes a recall hit without attachments as empty and re-encodes it without 
   for (const turn of rawHit.get("exchange") as Map<string, unknown>[]) {
     expect(turn.has("attachments")).toBe(false);
   }
+});
+
+it("local recall wire preserves sparse and checked selectors", () => {
+  const request = new RecallBuilder("scope membership").build();
+  const raw = encodeRecall(request);
+  const payload = fromCbor(raw, true) as Map<string, unknown>;
+  expect(payload.has("want")).toBe(false);
+  expect(decodeRecall(raw).want).toBeNull();
+
+  const selected = new RecallBuilder("scope membership").want(WantWire.CheckedCount).build();
+  const rawSelected = encodeRecall(selected);
+  expect((fromCbor(rawSelected, true) as Map<string, unknown>).get("want")).toBe(6);
+  expect(decodeRecall(rawSelected).want).toBe(WantWire.CheckedCount);
+
+  payload.set("want", 7);
+  expect(() => decodeRecall(toCbor(payload))).toThrow("unknown enum discriminant: 7");
+});
+
+it("checked recall SDK retains exact counts and sources from the final frame", () => {
+  const request = new RecallBuilder("scope membership").want(WantWire.CheckedCount).build();
+  expect(decodeRecall(encodeRecall(request)).want).toBe(6);
+
+  const first = { ...decodeRecallResponse(readBin("resp_recall")), isFinal: false };
+  const source = (1n << 100n) | 0x1234n;
+  const count = (1n << 54n) | 1n;
+  const encoded = encodeRecallResponse({
+    ...first,
+    isFinal: true,
+    checkedAnswer: { status: "count", count, sources: [source] },
+  });
+  const final = decodeRecallResponse(encoded);
+  expect(final.checkedAnswer).toEqual({ status: "count", count, sources: [source] });
+  expect(encodeRecallResponse(final)).toEqual(encoded);
+  expect(recallAnswerFromFrames([first, final]).checkedAnswer).toEqual(final.checkedAnswer);
+  expect(recallAnswerFromFrames([first]).checkedAnswer).toBeNull();
+  expect(
+    (fromCbor(encodeRecallResponse(first), true) as Map<string, unknown>).has("checked_answer"),
+  ).toBe(false);
+
+  const list = decodeRecallResponse(
+    encodeRecallResponse({
+      ...final,
+      checkedAnswer: {
+        status: "list",
+        rows: [{ value: { kind: "boolean", value: true }, sources: [source] }],
+      },
+    }),
+  );
+  expect(list.checkedAnswer).toEqual({
+    status: "list",
+    rows: [{ value: { kind: "boolean", value: true }, sources: [source] }],
+  });
+  const incomplete = decodeRecallResponse(
+    encodeRecallResponse({
+      ...final,
+      checkedAnswer: { status: "incomplete", reason: "page_budget" },
+    }),
+  );
+  expect(incomplete.checkedAnswer).toEqual({ status: "incomplete", reason: "page_budget" });
+
+  const raw = fromCbor(encoded, true) as Map<string, unknown>;
+  const result = raw.get("checked_answer") as Map<string, unknown>;
+  result.set("sources", new Array<bigint>(11).fill(source));
+  expect(() => decodeRecallResponse(toCbor(raw))).toThrow(CborError);
+  expect(() => encodeRecallResponse({ ...final, isFinal: false })).toThrow(/final non-event/);
 });
 
 it("reports a replaced value kept denied at the fact's polarity", () => {

@@ -1849,15 +1849,43 @@ fn compose_paths_follow_the_engine_field_grammar() {
     for path in [
         "facts[0].property.known",
         "facts[0].predicate.symmetric",
+        "facts[0].predicate.text",
+        "facts[0].holding",
+        "facts[0].time.rule",
+        "facts[0].time.approximate",
         "facts[0].value_time.precision",
+        "facts[0].value_time.rule",
+        "facts[0].value_time.approximate",
         "facts[0].roles[2].name",
         "facts[0].roles[2].kind",
+        "facts[0].roles[2].holder",
+        "facts[0].roles[2].class",
+        "facts[0].roles[2].quantity",
+        "facts[0].roles[2].flag",
+        "facts[511].circumstances[65535].quantity",
     ] {
-        assert!(path.parse::<FactFieldPath>().is_ok(), "{path}");
+        let encoded = to_cbor_bytes(&path);
+        let decoded: FactFieldPath =
+            from_cbor_bytes(&encoded).unwrap_or_else(|err| panic!("{path}: {err}"));
+        assert_eq!(decoded.as_str(), path);
+        assert_eq!(to_cbor_bytes(&decoded), encoded);
     }
-    assert!("facts[0].value_time.anchor"
-        .parse::<FactFieldPath>()
-        .is_err());
+    for path in [
+        "facts[512].holding",
+        "facts[00].holding",
+        "facts[0].holding.kind",
+        "facts[0].value_time.anchor",
+        "facts[0].roles[02].holder",
+        "facts[0].roles[65536].quantity",
+        "facts[0].roles.quantity",
+        "facts[0].circumstances[0].holder",
+        "facts[0].predicate[0].text",
+    ] {
+        assert!(
+            from_cbor_bytes::<FactFieldPath>(&to_cbor_bytes(&path)).is_err(),
+            "{path}"
+        );
+    }
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! and the typed request/response structs the payloads decode to.
 
 pub mod cbor;
+mod checked_answer;
 mod event_operator;
 pub mod frame;
 mod hit_evidence;

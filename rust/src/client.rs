@@ -322,6 +322,8 @@ pub struct RecallAnswer {
     pub paths: Paths,
     /// Result of an explicit event query.
     pub event_result: Option<crate::wire::types::EventResultWire>,
+    /// Result of an opt-in checked relationship query, from the final frame.
+    pub checked_answer: Option<Box<crate::wire::types::CheckedAnswerWire>>,
     /// The space's settled watermark when the read started: every write at or
     /// below this LSN is fully visible to this read (meaning, links, facts).
     /// A memory matched by text can be newer.
@@ -336,9 +338,8 @@ pub struct RecallAnswer {
     /// only in part, as the read reported it, from the final frame. `None`
     /// when the recall ran whole. When several parts degraded, the one that
     /// lost the most information is reported. `SemanticUnavailable` means the
-    /// cue was not embedded and the answer comes from term, entity and
-    /// structured matches only; a later recall reads the full pipeline once
-    /// the embedding endpoint answers. `SemanticPartial` and
+    /// cue had no eligible cached query vector and recall used local term,
+    /// entity and structured matches. `SemanticPartial` and
     /// `SemanticApproximate` mean the semantic lane ran but scored only part
     /// of the space, or took its candidates from the approximate index, so a
     /// memory it did not reach can be missing. `SlotsPartial` means binding
@@ -365,6 +366,7 @@ impl RecallAnswer {
             sets: Sets::default(),
             paths: Paths::default(),
             event_result: None,
+            checked_answer: None,
             settled_through_lsn: 0,
             accepted_write_lsn: 0,
             premise: None,
@@ -378,6 +380,9 @@ impl RecallAnswer {
             answer.settled_through_lsn = frame.settled_through_lsn;
             answer.accepted_write_lsn = frame.accepted_write_lsn;
             answer.degraded = frame.degraded;
+            if frame.is_final {
+                answer.checked_answer = frame.checked_answer;
+            }
             if frame.premise.is_some() {
                 answer.premise = frame.premise;
             }
@@ -389,14 +394,17 @@ impl RecallAnswer {
         answer
     }
 
-    /// True when the answer carried neither a claim nor a memory.
+    /// True when the answer contains no claims, memories, or explicit result.
     ///
     /// Not the same question as [`Self::is_explicitly_empty`]: this one asks
     /// whether anything came back, that one asks whether the engine looked at
     /// a cell and found no current claim.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.claims.is_empty() && self.memories.is_empty() && self.event_result.is_none()
+        self.claims.is_empty()
+            && self.memories.is_empty()
+            && self.event_result.is_none()
+            && self.checked_answer.is_none()
     }
 
     /// Whether this is the explicit "nothing" a cell-index read produces, as
@@ -799,14 +807,26 @@ impl BrainClient {
         request: &RecallRequest,
         options: &CallOptions,
     ) -> Result<Answered<Vec<RecallResponseFrame>>> {
-        self.streamed(
-            Opcode::RecallReq,
-            Opcode::RecallResp,
-            "RECALL_RESP",
-            request,
-            options,
-        )
-        .await
+        let frames: Answered<Vec<RecallResponseFrame>> = self
+            .streamed(
+                Opcode::RecallReq,
+                Opcode::RecallResp,
+                "RECALL_RESP",
+                request,
+                options,
+            )
+            .await?;
+        if frames.value.iter().enumerate().any(|(index, frame)| {
+            frame.checked_answer.is_some()
+                && (index + 1 != frames.value.len()
+                    || !frame.is_final
+                    || frame.event_result.is_some())
+        }) {
+            return Err(BrainError::Protocol(
+                "a checked answer belongs on a final non-event recall frame".into(),
+            ));
+        }
+        Ok(frames)
     }
 
     /// Forget a memory (soft tombstone or hard zeroing, per the request).

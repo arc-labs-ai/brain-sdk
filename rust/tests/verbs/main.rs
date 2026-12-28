@@ -14,18 +14,19 @@ use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::permissions;
 use brain_db_sdk::wire::types::{
-    AnswerShapeWire, AuthOkPayload, AuthPayload, ClientRequestId, ClientRequestIdError,
-    ForgetRequest, ForgetResponse, HelloPayload, Known, MemoryKindWire, MemoryLifecycleWire,
-    MemoryPipelineWire, MemoryResult, MemoryRowCounts, RecallRequest, RecallResponseFrame,
-    RetrieverNameWire, ServerFeatures, ShapeDispositionWire, SpacePermissions, WelcomePayload,
+    AnswerShapeWire, AuthOkPayload, AuthPayload, Capped, CheckedAnswerWire, ClientRequestId,
+    ClientRequestIdError, ForgetRequest, ForgetResponse, HelloPayload, Known, MemoryKindWire,
+    MemoryLifecycleWire, MemoryPipelineWire, MemoryResult, MemoryRowCounts, RecallRequest,
+    RecallResponseFrame, RetrieverNameWire, ServerFeatures, ShapeDispositionWire, SpacePermissions,
+    WantWire, WelcomePayload, MAX_CHECKED_SOURCES,
 };
 use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 /// The agent id the mock server assigns from the credential.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
 
-/// Drive the handshake, then one RECALL (two streamed frames) and one FORGET.
-async fn serve_recall_forget(mut sock: TcpStream) {
+/// Drive the handshake, a two-frame recall and a forget after a passage recall.
+async fn serve_recall_forget(mut sock: TcpStream, checked_answer: Option<CheckedAnswerWire>) {
     let mut buf = Vec::new();
 
     // Handshake.
@@ -73,6 +74,8 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let recall: RecallRequest =
         from_cbor_bytes(&recall_frame.payload[prefix..]).expect("decode recall");
     assert_eq!(recall.cue_text, "dark mode");
+    let want = checked_answer.as_ref().map(|_| WantWire::CheckedCount);
+    assert_eq!(recall.want, want);
     let sid = recall_frame.stream_id;
 
     let first = RecallResponseFrame {
@@ -84,6 +87,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         claims: Vec::new(),
         claims_next_cursor: Vec::new(),
         event_result: None,
+        checked_answer: None,
         evidence_complete: true,
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         premise: None,
@@ -100,6 +104,11 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     };
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
+    let mut second_hit = sample_result(0xBB, "second hit");
+    if let Some(CheckedAnswerWire::Count { sources, .. }) = &checked_answer {
+        second_hit.memory_id = sources[0];
+        second_hit.exchange[0].memory_id = sources[0];
+    }
     let second = RecallResponseFrame {
         shape: AnswerShapeWire::Passages,
         shape_disposition: ShapeDispositionWire::NotDeclared,
@@ -109,6 +118,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         claims: Vec::new(),
         claims_next_cursor: Vec::new(),
         event_result: None,
+        checked_answer: checked_answer.map(Box::new),
         evidence_complete: true,
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         premise: Some(brain_db_sdk::wire::types::PremiseWire {
@@ -120,7 +130,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
             claims: Vec::new(),
             memories: Vec::new(),
         }),
-        memories: vec![sample_result(0xBB, "second hit")],
+        memories: vec![second_hit],
         sets: vec![brain_db_sdk::wire::types::SetView::new(
             brain_db_sdk::wire::types::EntityRefWire {
                 id: [0x11; 16],
@@ -145,19 +155,21 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     write_streamed(&mut sock, Opcode::RecallResp, sid, &second, true).await;
 
     // FORGET: single frame.
-    let forget_frame = read_frame(&mut sock, &mut buf).await.expect("forget");
-    assert_eq!(forget_frame.opcode, Opcode::ForgetReq as u16);
-    let (_, prefix) =
-        from_cbor_prefix::<RequestEnvelope>(&forget_frame.payload).expect("forget envelope");
-    let forget: ForgetRequest =
-        from_cbor_bytes(&forget_frame.payload[prefix..]).expect("decode forget");
-    let resp = ForgetResponse {
-        memory_id: forget.memory_id,
-        was_already_forgotten: false,
-        edges_removed: 3,
-        restore_until: Some(1_900_000_000_000_000_000),
-    };
-    write_one(&mut sock, Opcode::ForgetResp, forget_frame.stream_id, &resp).await;
+    if want.is_none() {
+        let forget_frame = read_frame(&mut sock, &mut buf).await.expect("forget");
+        assert_eq!(forget_frame.opcode, Opcode::ForgetReq as u16);
+        let (_, prefix) =
+            from_cbor_prefix::<RequestEnvelope>(&forget_frame.payload).expect("forget envelope");
+        let forget: ForgetRequest =
+            from_cbor_bytes(&forget_frame.payload[prefix..]).expect("decode forget");
+        let resp = ForgetResponse {
+            memory_id: forget.memory_id,
+            was_already_forgotten: false,
+            edges_removed: 3,
+            restore_until: Some(1_900_000_000_000_000_000),
+        };
+        write_one(&mut sock, Opcode::ForgetResp, forget_frame.stream_id, &resp).await;
+    }
 
     // BYE.
     let bye = read_frame(&mut sock, &mut buf).await.expect("bye");
@@ -296,7 +308,7 @@ async fn recall_streams_and_flattens_then_forget() {
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move {
         let (sock, _peer) = listener.accept().await.expect("accept");
-        serve_recall_forget(sock).await;
+        serve_recall_forget(sock, None).await;
     });
 
     let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
@@ -312,6 +324,7 @@ async fn recall_streams_and_flattens_then_forget() {
         .await
         .expect("recall");
     assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
+    assert!(answer.value.checked_answer.is_none());
     assert_eq!(answer.value.settled_through_lsn, 40);
     assert_eq!(answer.value.accepted_write_lsn, 42);
     let premise = answer.value.premise.as_ref().expect("final frame premise");
@@ -359,6 +372,66 @@ async fn recall_streams_and_flattens_then_forget() {
 
     client.close().await.expect("bye");
     server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn checked_recall_sdk_collects_the_final_count_and_full_width_source() {
+    let source_id = (1u128 << 100) | 0x1234;
+    let recalled = CheckedAnswerWire::Count {
+        count: (1u64 << 54) | 1,
+        sources: Capped::new(vec![source_id]).unwrap(),
+    };
+    let server_answer = recalled.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_recall_forget(sock, Some(server_answer)).await;
+    });
+    let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+        .await
+        .expect("connect");
+    let request = RecallBuilder::new("dark mode")
+        .want(WantWire::CheckedCount)
+        .max_results(10)
+        .build();
+    let mut answer = client
+        .recall(&request, &CallOptions::default())
+        .await
+        .expect("checked recall")
+        .value;
+    assert_eq!(answer.memories.len(), 2);
+    assert_eq!(answer.memories[1].memory_id, source_id);
+    assert_eq!(answer.checked_answer.as_deref(), Some(&recalled));
+
+    answer.memories.clear();
+    assert!(!answer.is_empty());
+    answer.checked_answer = None;
+    assert!(answer.is_empty());
+
+    client.close().await.expect("bye");
+    server.await.expect("server task");
+}
+
+#[test]
+fn checked_recall_sdk_refuses_over_limit_sources_and_mismatched_status() {
+    for invalid in [
+        serde_json::json!({
+            "status": "count",
+            "count": 1,
+            "sources": vec![1; MAX_CHECKED_SOURCES + 1],
+        }),
+        serde_json::json!({
+            "status": "incomplete",
+            "reason": "source_unavailable",
+            "count": 1,
+        }),
+    ] {
+        assert!(from_cbor_bytes::<CheckedAnswerWire>(&to_cbor_bytes(&invalid)).is_err());
+    }
+    let empty = brain_db_sdk::RecallAnswer::from_frames(Vec::new());
+    assert!(empty.checked_answer.is_none());
+    assert!(empty.is_empty());
 }
 
 #[test]

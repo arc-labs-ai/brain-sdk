@@ -131,11 +131,9 @@ export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unkn
  * which is `"unjudged"`. */
 export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
 /** The part of the read pipeline a recall answered without.
- * `"semantic_unavailable"`: the embedding endpoint has not verified the
- * deployment's vector space or is unreachable, so the query was not embedded
- * and the answer was read without the semantic lane — term, entity and
- * structured matches only. A later recall reads the full pipeline once the
- * endpoint answers. `"graph_walk"`: the walk of the query's chain of
+ * `"semantic_unavailable"`: the cue has no eligible cached query vector, so
+ * recall uses local term, entity and structured matches.
+ * `"graph_walk"`: the walk of the query's chain of
  * relations stopped at the deadline before its last relation, so `paths`
  * includes partial paths stopped at `"deadline"`; a recall that also lost
  * semantic information reports that value instead. `"semantic_partial"`: the
@@ -864,7 +862,7 @@ export interface RecallSetOccurrences {
 /** One span of the cue and the ways its words bound. */
 export interface RecallSetSpan {
   readings: RecallSetReading[];
-  /** True when no set satisfies this span alongside the others and the read drops it. */
+  /** True only after a complete check finds no admitted member satisfying this span together with the kept spans. */
   relaxed: boolean;
   /** The holder's occurrences under these readings. Absent for holdings and facts. */
   occurrences?: RecallSetOccurrences;
@@ -977,17 +975,17 @@ export interface RecallPathAnchor {
   ambiguous: boolean;
 }
 
-/** One graph path the query's chain of relations walked from a subject it
- * binds. A complete path's `answer` is the far end of its last edge; a
- * partial path's is `null`, and it lists exactly the `reached` edges it
- * crossed. */
+/** One discovery or checked path through a chain of relations from a bound
+ * subject. A checked path carries one admitted source from the response per
+ * edge. A complete path's `answer` is the far end of its last edge. A partial
+ * path lists exactly the `reached` edges and has a `null` answer. */
 export interface RecallPath {
   anchor: RecallPathAnchor;
   edges: RecallPathEdge[];
   answer: RecallClaimValue | null;
   completion: RecallPathCompletion;
-  /** The product of the path's edge weights: how well stored evidence
-   * supports it, never how similar it is to the query. */
+  /** For discovery, the product of edge weights measures evidence support.
+   * A checked path has score zero because its proof is unranked. */
   score: number;
   /** Edges read from a relation range with more rows than the walk's share. */
   truncatedSteps: number;
@@ -1292,8 +1290,7 @@ export interface RecallTrace {
   assembly: RecallTraceAssembly;
   resolution: RecallTraceResolution;
   embed: RecallTraceEmbed;
-  /** The graph walk of a recall that planned a chain of relations; absent
-   * otherwise. */
+  /** Discovery graph walk trace when one ran. Checked paths omit this trace. */
   walk?: RecallTraceWalk;
 }
 
@@ -1495,19 +1492,19 @@ export interface RecallTraceGap {
   item: TraceItem;
   reason: DropReason | null;
 }
+/** The cache-only query vector lookup in a traced recall. */
 export interface RecallTraceEmbed {
+  /** Zero for RECALL. */
   cueLatencyMs: number;
+  /** Wall-time of the local query vector cache lookup, in milliseconds. */
   queryLatencyMs: number;
-  /** The query vector is the cue vector, so the query side embedded nothing. */
+  /** False for RECALL. */
   queryReusedCue: boolean;
-  /** The query-side embed was still open at the deployment's hedge delay and
-   * sent its one duplicate request; `queryLatencyMs` covers both. */
+  /** False for RECALL. */
   queryHedgeFired: boolean;
-  /** The query vector came from the hedge rather than the first request. */
+  /** False for RECALL. */
   queryHedgeWon: boolean;
-  /** The query went unembedded because the embedding endpoint has not
-   * verified the vector space or is unreachable, so the semantic lane did not
-   * run. */
+  /** Whether no eligible cached query vector was available for the cue. */
   semanticUnavailable: boolean;
 }
 
@@ -1551,10 +1548,9 @@ export interface RecallResult extends HttpMetadata {
   claims: RecallClaim[];
   /** Sets bound by the query, with members and occurrences limited by the response byte budget. */
   sets: RecallSet[];
-  /** The graph paths the query's chain of relations walked from the subjects
-   * it binds, from the final frame: at most six, complete paths before
-   * partial ones, each group by descending score. Empty when the recall
-   * walked no chain. */
+  /** Discovery paths or one complete checked path from the final frame,
+   * at most six. Discovery lists complete paths before partial ones, each
+   * group by descending score. */
   paths: RecallPath[];
   /** The hex cursor for the next page of claims; absent on the last page.
    * Send it back as `claimsCursor`. */

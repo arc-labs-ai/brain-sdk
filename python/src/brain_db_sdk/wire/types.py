@@ -293,11 +293,9 @@ class ErrorCode:
     # included, until an operator restarts its shard (category
     # OPERATOR_INTERVENTION). Terminal: never retried.
     UNRECOVERABLE_INTERNAL = 0x00A1
-    # The embedding endpoint answers in another vector space than the one the
-    # deployment's vectors live in, so a semantic read is refused (category
-    # OPERATOR_INTERVENTION). Held for the life of the process: an operator
-    # points the deployment back at an endpoint serving its space and restarts
-    # it. Terminal: never retried.
+    # The configured endpoint serves a different vector space. Operations that
+    # require it are refused for the life of the process (category
+    # OPERATOR_INTERVENTION). Restore the matching endpoint and restart Brain.
     VECTOR_SPACE_MISMATCH = 0x00A2
 
     # Validation. The ONLY code for a field-level refusal: which field, and
@@ -3840,6 +3838,9 @@ class WantWire:
     # Bounded memories: the honest shape for a cue that is not claim-shaped,
     # and the only shape with a bound. What an omitted ``want`` resolves to.
     PASSAGES = 3
+    CHECKED = 4
+    CHECKED_LIST = 5
+    CHECKED_COUNT = 6
 
 
 class AnswerShapeWire:
@@ -3926,10 +3927,8 @@ class RecallDegradedWire:
     """A part of the read pipeline a recall answered without, as its on-wire
     integer discriminant."""
 
-    # The embedding endpoint has not verified the deployment's vector space or
-    # is unreachable, so the cue was not embedded and the answer was read
-    # without the semantic lane: term, entity and structured matches only. A
-    # later recall reads the full pipeline once the endpoint answers.
+    # The cue has no eligible cached query vector. Recall uses local term,
+    # entity and structured matches without the semantic lane.
     SEMANTIC_UNAVAILABLE = 0
     # The graph walk of a chain of relations stopped at the deadline before
     # its last relation: the frame's paths include partial ones marked
@@ -5338,7 +5337,8 @@ class SetSpanWire:
     """A cue span and the readings it bound for the holder."""
 
     readings: list[SetReadingWire]
-    # The read dropped this span because no member satisfies it alongside the others.
+    # True only after a complete check finds no admitted member satisfying
+    # this span together with the kept spans.
     relaxed: bool
     # Event counts are present for events and absent for holdings and facts.
     occurrences: Optional[SetOccurrencesWire] = None
@@ -5524,11 +5524,10 @@ class SetView:
 
 
 # ===========================================================================
-# Recall paths: the graph paths a cue's chain of relations walked from a bound
-# subject, each edge with the claim it crossed and the memories that evidence
-# it. A complete path answers with its last edge's far end; a partial path
-# answers nothing and says how far the stored graph goes and why the walk
-# stopped there.
+# Discovery and complete checked paths from a bound subject through a chain
+# of relations. Each edge identifies its claim and citing memories. A complete
+# path answers with its last edge's far end. A partial discovery path reports
+# how far the walk reached and why it stopped.
 # ===========================================================================
 
 # Most paths one recall frame carries.
@@ -5676,8 +5675,10 @@ class PathEdge:
     # Carried under the wire key ``from``.
     from_: EntityRef
     to: ClaimValue
-    # The first admitted memories citing the claim, in source order, at most
-    # ``MAX_EDGE_MEMORIES``; empty for a claim stated directly.
+    # For a discovery path, the first admitted memories citing the claim in
+    # source order, at most ``MAX_EDGE_MEMORIES``; empty for a claim stated
+    # directly. A checked path carries one admitted source from the response
+    # per edge.
     memories: list[PathMemory]
 
     def __post_init__(self) -> None:
@@ -5768,8 +5769,8 @@ class PathView:
     # Omitted from the CBOR map when None.
     answer: Optional[ClaimValue]
     completion: PathCompletion
-    # The product of the path's edge weights: how well stored evidence
-    # supports it, never how similar it is to the cue.
+    # For discovery, the product of edge weights measures evidence support.
+    # A checked path has score zero because its proof is unranked.
     score: float  # f32
     # Edges read from a relation range with more rows than the walk's share.
     truncated_steps: int = 0  # u8
@@ -6250,9 +6251,9 @@ class RecallResponseFrame:
     memories: list[MemoryResult] = field(default_factory=list)
     # The set for each holder under the spans the cue binds. Omitted when empty.
     sets: list[SetView] = field(default_factory=list)
-    # The graph paths the cue's chain of relations walked from its bound
-    # subjects: at most ``MAX_PATHS``, complete paths before partial ones,
-    # each group by descending score. Omitted from the CBOR map when empty.
+    # Discovery paths or one complete checked path, at most ``MAX_PATHS``.
+    # Discovery lists complete paths before partial ones, each group by
+    # descending score. Omitted from the CBOR map when empty.
     paths: list[PathView] = field(default_factory=list)
     is_final: bool = False
     cumulative_count: int = 0
@@ -6271,6 +6272,8 @@ class RecallResponseFrame:
     # ``RecallDegradedWire`` discriminant. ``None`` (omitted from the CBOR map)
     # when the recall ran whole.
     degraded: Optional[int] = None
+    # An opt-in checked relationship answer from the final frame.
+    checked_answer: Optional[CheckedAnswer] = None
 
     def is_explicitly_empty(self) -> bool:
         """Whether this answer is the explicit "nothing" a cell-index read
@@ -6314,6 +6317,9 @@ class RecallResponseFrame:
             m["trace"] = self.trace.to_map()
         if self.event_result is not None:
             m["event_result"] = _encode_event_result(self.event_result)
+        if self.checked_answer is not None:
+            _require_checked_final(self.is_final, self.event_result)
+            m["checked_answer"] = _encode_checked_answer(self.checked_answer)
         m["settled_through_lsn"] = self.settled_through_lsn
         m["accepted_write_lsn"] = self.accepted_write_lsn
         if self.degraded is not None:
@@ -6342,6 +6348,7 @@ class RecallResponseFrame:
             "estimated_remaining",
             "trace",
             "event_result",
+            "checked_answer",
             "settled_through_lsn",
             "accepted_write_lsn",
             "degraded",
@@ -6349,6 +6356,11 @@ class RecallResponseFrame:
         cell = m.get("cell")
         degraded = m.get("degraded")
         trace = m.get("trace")
+        is_final = _wire_bool(m["is_final"], "is_final")
+        event_result = _optional_from_map(m.get("event_result"), _decode_event_result)
+        checked_answer = _optional_from_map(m.get("checked_answer"), _decode_checked_answer)
+        if checked_answer is not None:
+            _require_checked_final(is_final, event_result)
         return cls(
             _wire_enum(m["shape"], AnswerShapeWire),
             _wire_enum(m["shape_disposition"], ShapeDispositionWire),
@@ -6367,14 +6379,15 @@ class RecallResponseFrame:
             [MemoryResult.from_map(r) for r in m["memories"]],
             [SetView.from_map(_as_map(row)) for row in _event_array(m.get("sets", []))],
             _decode_paths(m.get("paths", [])),
-            _wire_bool(m["is_final"], "is_final"),
+            is_final,
             _wire_uint(m["cumulative_count"], "cumulative_count", 32),
             _wire_optional(m["estimated_remaining"], "estimated_remaining", _wire_uint, 32),
             None if trace is None else RecallTrace.from_map(trace),
-            _optional_from_map(m.get("event_result"), _decode_event_result),
+            event_result,
             _wire_uint(m.get("settled_through_lsn", 0), "settled_through_lsn"),
             _wire_uint(m.get("accepted_write_lsn", 0), "accepted_write_lsn"),
             None if degraded is None else _wire_enum(degraded, RecallDegradedWire),
+            checked_answer=checked_answer,
         )
 
 
@@ -6937,24 +6950,17 @@ class RecallTraceFusion:
 
 @dataclass
 class RecallTraceEmbed:
-    """Query-embedding cost for one traced RECALL. Neither figure states
-    whether the embedding was served from a cache."""
+    """The cache-only query vector lookup in a traced RECALL."""
 
-    cue_latency_ms: float  # f64
-    query_latency_ms: float  # f64
-    # The query vector is the cue vector, so the query side embedded nothing
-    # and ``query_latency_ms`` is 0.0.
+    cue_latency_ms: float  # Zero for RECALL.
+    query_latency_ms: float  # Wall-time of the local cache lookup.
+    # False for RECALL.
     query_reused_cue: bool
-    # The query embed was still open at the deployment's hedge delay and sent
-    # its one duplicate request; ``query_latency_ms`` covers both. Absent from
-    # the wire when false.
+    # False for RECALL and omitted from its trace.
     query_hedge_fired: bool = False
-    # The query vector came from the hedge rather than the first request.
-    # Never true unless ``query_hedge_fired`` is. Absent from the wire when
-    # false.
+    # False for RECALL and omitted from its trace.
     query_hedge_won: bool = False
-    # The cue went unembedded because the embedding endpoint has not verified
-    # the vector space or is unreachable, so the semantic lane did not run.
+    # Whether no eligible cached query vector was available for the cue.
     # Absent from the wire when false.
     semantic_unavailable: bool = False
 
@@ -7492,7 +7498,7 @@ class RecallTraceOccurrence:
 
 @dataclass
 class RecallTrace:
-    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, total latency (ms), the assembly stage, the resolution gaps, and the query-embedding cost."""
+    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): retriever lanes, filter chain, rerank outcome, total latency (ms), assembly, resolution gaps, and the query vector cache lookup."""
 
     occurrence: RecallTraceOccurrence
     retrievers: list[RecallTraceRetriever]
@@ -7505,8 +7511,7 @@ class RecallTrace:
     resolution: RecallTraceResolution
     embed: RecallTraceEmbed
     diagnostics: RecallTraceDiagnostics
-    # The graph walk of a recall that planned a chain of relations; None
-    # otherwise, and omitted from the CBOR map then.
+    # Discovery graph walk trace when one ran. Checked paths omit this trace.
     walk: Optional[RecallTraceWalk] = None
     # Planning wall-time before any lane ran, in microseconds. Absent when
     # the recall executed a plan made elsewhere.
@@ -7589,8 +7594,8 @@ class RecallAnswer:
     # Final frame: the set for each holder under the spans the cue binds,
     # read past the hit limit.
     sets: list[SetView] = field(default_factory=list)
-    # The graph paths the cue's chain of relations walked from its bound
-    # subjects, complete paths first; from the final frame.
+    # Discovery paths or one complete checked path, from the final frame.
+    # Discovery lists complete paths first.
     paths: list[PathView] = field(default_factory=list)
 
     event_result: Optional[EventResult] = None
@@ -7606,10 +7611,11 @@ class RecallAnswer:
     premise: Optional[PremiseWire] = None
     # The part of the read pipeline this answer was read without (a
     # ``RecallDegradedWire`` discriminant), from the final frame. None when the
-    # recall ran whole. ``SEMANTIC_UNAVAILABLE`` means the cue was not embedded
-    # and the answer comes from term, entity and structured matches only; a
-    # later recall reads the full pipeline once the embedding endpoint answers.
+    # recall ran whole. ``SEMANTIC_UNAVAILABLE`` means the cue had no eligible
+    # cached query vector and recall used local term, entity and structured matches.
     degraded: Optional[int] = None
+    # An opt-in checked relationship answer from the final frame.
+    checked_answer: Optional[CheckedAnswer] = None
 
     @classmethod
     def from_frames(cls, frames: Sequence[RecallResponseFrame]) -> RecallAnswer:
@@ -7637,16 +7643,22 @@ class RecallAnswer:
                 (frame.premise for frame in reversed(frames) if frame.premise is not None), None
             ),
             degraded=None if last is None else last.degraded,
+            checked_answer=None if last is None else last.checked_answer,
         )
 
     @property
     def is_empty(self) -> bool:
-        """True when the answer carried neither a claim nor a memory.
+        """True when the answer carried no claims, memories, or explicit result.
 
         Not the same question as :meth:`is_explicitly_empty`: this one asks
         whether anything came back, that one asks whether the engine looked at
         a cell and found no current claim."""
-        return not self.claims and not self.memories and self.event_result is None
+        return (
+            not self.claims
+            and not self.memories
+            and self.event_result is None
+            and self.checked_answer is None
+        )
 
     def is_explicitly_empty(self) -> bool:
         """Whether this is the explicit "nothing" a cell-index read produces,
@@ -17406,6 +17418,204 @@ def _decode_event_incomplete_reason(value: object) -> EventIncompleteReason:
     return _event_variant(
         value, ("work_budget_exhausted", "deadline_exceeded", "page_budget_exhausted")
     )
+
+
+MAX_CHECKED_ROWS = 10
+MAX_CHECKED_SOURCES = 10
+
+CheckedStop = Literal[
+    "unbound",
+    "binding_budget",
+    "unavailable",
+    "deadline",
+    "row_budget",
+    "work_budget",
+    "frontier_budget",
+    "page_budget",
+    "source_unavailable",
+    "unsupported_projection",
+    "premise_unproven",
+    "execution",
+]
+
+
+class _CheckedClaimValue(TypedDict):
+    kind: Literal["claim"]
+    value: ClaimValue
+
+
+class _CheckedBooleanValue(TypedDict):
+    kind: Literal["boolean"]
+    value: bool
+
+
+class _CheckedStatementValue(TypedDict):
+    kind: Literal["statement"]
+    value: StatementObject
+
+
+CheckedValue = _CheckedClaimValue | _CheckedBooleanValue | _CheckedStatementValue
+
+
+def _decode_checked_value(value: object) -> CheckedValue:
+    m = _as_map(value)
+    _closed_map(m, "kind", "value")
+    kind = m["kind"]
+    if kind == "claim":
+        return _CheckedClaimValue(kind="claim", value=_decode_claim_value(m["value"]))
+    if kind == "boolean":
+        return _CheckedBooleanValue(kind="boolean", value=_wire_bool(m["value"], "value"))
+    if kind == "statement":
+        return _CheckedStatementValue(
+            kind="statement", value=StatementObject.from_cbor_value(_as_map(m["value"]))
+        )
+    raise ValueError("unknown CheckedValue variant")
+
+
+def _encode_checked_value(value: CheckedValue) -> dict[str, Any]:
+    _closed_map(_as_map(value), "kind", "value")
+    if value["kind"] == "claim":
+        return {"kind": "claim", "value": value["value"].to_map()}
+    if value["kind"] == "boolean":
+        return {"kind": "boolean", "value": _wire_bool(value["value"], "value")}
+    if value["kind"] == "statement":
+        return {"kind": "statement", "value": value["value"].to_cbor_value()}
+    raise ValueError("unknown CheckedValue variant")
+
+
+def _checked_sources(value: object) -> list[int]:
+    return [
+        _wire_uint(source, "source", 128)
+        for source in _capped_array(value, MAX_CHECKED_SOURCES, "checked sources")
+    ]
+
+
+@dataclass
+class CheckedRow:
+    """One checked value and its full-width citing memory IDs."""
+
+    value: CheckedValue
+    sources: list[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "value": _encode_checked_value(self.value),
+            "sources": _checked_sources(self.sources),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> CheckedRow:
+        _closed_map(m, "value", "sources")
+        return cls(_decode_checked_value(m["value"]), _checked_sources(m["sources"]))
+
+
+class _CheckedAnswerValue(TypedDict):
+    status: Literal["value"]
+    row: CheckedRow
+
+
+class _CheckedAnswerList(TypedDict):
+    status: Literal["list"]
+    rows: list[CheckedRow]
+
+
+class _CheckedAnswerCount(TypedDict):
+    status: Literal["count"]
+    count: int
+    sources: list[int]
+
+
+class _CheckedAnswerAbsent(TypedDict):
+    status: Literal["absent"]
+
+
+class _CheckedAnswerAmbiguous(TypedDict):
+    status: Literal["ambiguous"]
+
+
+class _CheckedAnswerIncomplete(TypedDict):
+    status: Literal["incomplete"]
+    reason: CheckedStop
+
+
+CheckedAnswer = (
+    _CheckedAnswerValue
+    | _CheckedAnswerList
+    | _CheckedAnswerCount
+    | _CheckedAnswerAbsent
+    | _CheckedAnswerAmbiguous
+    | _CheckedAnswerIncomplete
+)
+
+
+def _check_checked_rows(rows: list[CheckedRow]) -> None:
+    _check_cap(rows, MAX_CHECKED_ROWS, "checked rows")
+    if not rows:
+        raise ValueError("a checked list must carry at least one row")
+    if len({source for row in rows for source in row.sources}) > MAX_CHECKED_SOURCES:
+        raise ValueError("a checked list cites too many distinct sources")
+
+
+def _decode_checked_answer(value: object) -> CheckedAnswer:
+    m = _as_map(value)
+    status = m["status"]
+    if status == "value":
+        _closed_map(m, "status", "row")
+        return _CheckedAnswerValue(status="value", row=CheckedRow.from_map(_as_map(m["row"])))
+    if status == "list":
+        _closed_map(m, "status", "rows")
+        rows = [
+            CheckedRow.from_map(_as_map(row))
+            for row in _capped_array(m["rows"], MAX_CHECKED_ROWS, "checked rows")
+        ]
+        _check_checked_rows(rows)
+        return _CheckedAnswerList(status="list", rows=rows)
+    if status == "count":
+        _closed_map(m, "status", "count", "sources")
+        return _CheckedAnswerCount(
+            status="count",
+            count=_wire_uint(m["count"], "count"),
+            sources=_checked_sources(m["sources"]),
+        )
+    if status == "absent":
+        _closed_map(m, "status")
+        return _CheckedAnswerAbsent(status="absent")
+    if status == "ambiguous":
+        _closed_map(m, "status")
+        return _CheckedAnswerAmbiguous(status="ambiguous")
+    if status == "incomplete":
+        _closed_map(m, "status", "reason")
+        return _CheckedAnswerIncomplete(
+            status="incomplete", reason=_event_variant(m["reason"], get_args(CheckedStop))
+        )
+    raise ValueError("unknown CheckedAnswer variant")
+
+
+def _encode_checked_answer(value: CheckedAnswer) -> dict[str, Any]:
+    if value["status"] == "value":
+        return {"status": "value", "row": value["row"].to_map()}
+    if value["status"] == "list":
+        _check_checked_rows(value["rows"])
+        return {"status": "list", "rows": [row.to_map() for row in value["rows"]]}
+    if value["status"] == "count":
+        return {
+            "status": "count",
+            "count": _wire_uint(value["count"], "count"),
+            "sources": _checked_sources(value["sources"]),
+        }
+    if value["status"] in ("absent", "ambiguous"):
+        return {"status": value["status"]}
+    if value["status"] == "incomplete":
+        return {
+            "status": "incomplete",
+            "reason": _event_variant(value["reason"], get_args(CheckedStop)),
+        }
+    raise ValueError("unknown CheckedAnswer variant")
+
+
+def _require_checked_final(is_final: bool, event_result: Optional[EventResult]) -> None:
+    if not is_final or event_result is not None:
+        raise ValueError("a checked answer belongs on a final non-event recall frame")
 
 
 class _EventValueEventId(TypedDict):

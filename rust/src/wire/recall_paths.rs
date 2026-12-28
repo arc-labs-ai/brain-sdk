@@ -1,6 +1,6 @@
-//! Graph paths a recall walked from a bound subject through a chain of
-//! relations, each edge with the claim it crossed and the memories that
-//! evidence it.
+//! Discovery paths and complete checked paths from a bound subject through a
+//! chain of relations. Each edge identifies a claim and its citing memories.
+//! A checked path carries one admitted source from the response per edge.
 //!
 //! A complete path answers: its last edge's far end is the answer. A partial
 //! path reached only some of the chain's relations and answers nothing; it
@@ -90,8 +90,9 @@ pub struct PathEdgeWire {
     pub direction: PathDirectionWire,
     pub from: EntityRefWire,
     pub to: ClaimValueWire,
-    /// The first admitted memories citing the claim, in source order; empty
-    /// for a claim stated directly.
+    /// For a discovery path, the first admitted memories citing the claim in
+    /// source order, or empty for a claim stated directly. A checked path
+    /// carries one admitted source from the response per edge.
     pub memories: Capped<PathMemoryWire, MAX_EDGE_MEMORIES>,
 }
 
@@ -217,8 +218,8 @@ impl PathView {
         self.completion == PathCompletionWire::Complete
     }
 
-    /// The product of the path's edge weights: how well stored evidence
-    /// supports it, never how similar it is to the cue.
+    /// For discovery, the product of edge weights measures evidence support.
+    /// A checked path has score zero because its proof is unranked.
     #[must_use]
     pub const fn score(&self) -> f32 {
         self.score
@@ -262,8 +263,9 @@ impl From<PathView> for PathViewFields {
     }
 }
 
-/// The paths of one recall frame: at most [`MAX_PATHS`], complete paths
-/// before partial ones, each group by descending score.
+/// Discovery paths or one complete checked path, at most [`MAX_PATHS`].
+/// Discovery lists complete paths before partial ones, each group by
+/// descending score.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(
     try_from = "Capped<PathView, MAX_PATHS>",
@@ -316,7 +318,7 @@ impl From<Paths> for Capped<PathView, MAX_PATHS> {
     }
 }
 
-/// What a recall's graph walk did, on a traced recall that planned a chain.
+/// What the discovery graph walk did. Checked paths omit this trace.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecallTraceWalk {
@@ -336,7 +338,7 @@ pub struct RecallTraceWalk {
     pub elapsed_us: u64,
     /// The slowest single range read, the walk's deadline reserve.
     pub slowest_read_us: u64,
-    /// One entry per path on the frame, in frame order.
+    /// One entry per discovery path on the frame, in frame order.
     pub paths: Vec<RecallTraceWalkPath>,
 }
 

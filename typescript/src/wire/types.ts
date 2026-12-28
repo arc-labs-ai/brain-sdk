@@ -479,10 +479,9 @@ export enum WireErrorCode {
    */
   UnrecoverableInternal = 0x00a1,
   /**
-   * The embedding endpoint answers in another vector space than the one the
-   * deployment's vectors live in, so a semantic read is refused. Held for the
-   * life of the process: an operator points the deployment back at an
-   * endpoint serving its space and restarts it. Category
+   * The configured endpoint serves a different vector space. Operations
+   * that require it are refused for the life of the process. An operator
+   * must restore the matching endpoint and restart Brain. Category
    * `OperatorIntervention`: terminal, never retried.
    */
   VectorSpaceMismatch = 0x00a2,
@@ -5340,9 +5339,12 @@ export enum WantWire {
   /** Bounded memories: the honest shape for a cue that is not claim-shaped, and
    * the only shape with a bound. What an omitted `want` resolves to. */
   Passages = 3,
-  /** A want this build cannot name. Decoding stays total so a frame from a
-   * newer peer is still readable; the engine refuses a want it does not know
-   * rather than failing the frame. */
+  /** A checked relationship value or existence result. */
+  Checked = 4,
+  /** The distinct values of a checked relationship projection. */
+  CheckedList = 5,
+  /** The count of distinct values of a checked relationship projection. */
+  CheckedCount = 6,
 }
 
 /**
@@ -5419,10 +5421,8 @@ export enum EmptyReasonWire {
  * half as its decision point; this is the answer-level verdict. */
 /** A part of the read pipeline a recall answered without. */
 export enum RecallDegradedWire {
-  /** The embedding endpoint has not verified the deployment's vector space or
-   * is unreachable, so the cue was not embedded and the answer was read
-   * without the semantic lane: term, entity and structured matches only. A
-   * later recall reads the full pipeline once the endpoint answers. */
+  /** The cue has no eligible cached query vector. Recall uses local term,
+   * entity and structured matches without the semantic lane. */
   SemanticUnavailable = 0,
   /** The graph walk of a chain of relations stopped at the deadline before
    * its last relation: the frame's paths include partial ones marked
@@ -6524,7 +6524,7 @@ export interface SetOccurrencesWire {
 /** One bound cue span and its readings. */
 export interface SetSpanWire {
   readings: SetReadingWire[];
-  /** The read dropped this span because it could not be satisfied with the others. */
+  /** True only after a complete check finds no admitted member satisfying this span together with the kept spans. */
   relaxed: boolean;
   /** Counts for events the holder took part in. Absent for holdings and facts. */
   occurrences?: SetOccurrencesWire;
@@ -6986,13 +6986,15 @@ export interface PathEdgeWire {
   direction: PathDirectionWire;
   from: EntityRef;
   to: ClaimValue;
-  /** The first admitted memories citing the claim, in source order, at most
-   * {@link MAX_EDGE_MEMORIES}; empty for a claim stated directly. */
+  /** For a discovery path, the first admitted memories citing the claim in
+   * source order, at most {@link MAX_EDGE_MEMORIES}; empty for a claim stated
+   * directly. A checked path carries one admitted source from the response
+   * per edge. */
   memories: PathMemoryWire[];
 }
 
 /**
- * One graph path: its anchor, the edges it crossed in order, and its answer.
+ * One discovery or checked path: its anchor, its ordered edges, and its answer.
  *
  * A complete path answers with the far end of its last edge. A partial path
  * answers nothing (`answer` null) and lists exactly the `reached` edges it
@@ -7005,8 +7007,8 @@ export interface PathView {
   edges: PathEdgeWire[];
   answer: ClaimValue | null;
   completion: PathCompletionWire;
-  /** The product of the path's edge weights: how well stored evidence
-   * supports it, never how similar it is to the cue. */
+  /** For discovery, the product of edge weights measures evidence support.
+   * A checked path has score zero because its proof is unranked. */
   score: number;
   /** Edges read from a relation range with more rows than the walk's share. */
   truncatedSteps: number;
@@ -7467,10 +7469,12 @@ export interface RecallAnswer {
   /** What each holder the cue binds has under the spans the cue bound, read
    * past the hit limit; from the final frame. */
   sets: SetView[];
-  /** The graph paths the cue's chain of relations walked from its bound
-   * subjects, complete paths first; from the final frame. */
+  /** Discovery paths or one complete checked path, from the final frame.
+   * Discovery lists complete paths first. */
   paths: PathView[];
   eventResult: EventResult | null;
+  /** An opt-in checked relationship answer, from the final frame. */
+  checkedAnswer: CheckedAnswer | null;
   /** The space's settled watermark when the read started: every write at or
    * below this LSN is fully visible to this read (meaning, links, facts). A
    * memory matched by text can be newer. */
@@ -7483,9 +7487,8 @@ export interface RecallAnswer {
   premise: PremiseWire | null;
   /** The part of the read pipeline this answer was read without, from the
    * final frame. `null` when the recall ran whole. `SemanticUnavailable` means
-   * the cue was not embedded and the answer comes from term, entity and
-   * structured matches only; a later recall reads the full pipeline once the
-   * embedding endpoint answers; `SemanticPartial` and `SemanticApproximate`
+   * the cue had no eligible cached query vector and recall used local term,
+   * entity and structured matches. `SemanticPartial` and `SemanticApproximate`
    * mean a memory the semantic lane did not reach can be missing. */
   degraded: RecallDegradedWire | null;
 }
@@ -7507,6 +7510,7 @@ export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): 
     sets: last ? last.sets : [],
     paths: last ? last.paths : [],
     eventResult: last?.eventResult ?? null,
+    checkedAnswer: last?.checkedAnswer ?? null,
     settledThroughLsn: last ? last.settledThroughLsn : 0n,
     acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
     premise: [...frames].reverse().find((f) => f.premise != null)?.premise ?? null,
@@ -7595,9 +7599,9 @@ export interface RecallResponseFrame {
    * and marks a shortened set with `truncation`. Omitted from the wire when empty.
    * See brain-protocol/src/ops/memory/hit_evidence.rs:795–808. */
   sets: SetView[];
-  /** The graph paths a cue's chain of relations walked from its bound
-   * subjects: at most {@link MAX_PATHS}, complete paths before partial ones,
-   * each group by descending score. Omitted from the wire when empty. */
+  /** Discovery paths or one complete checked path, at most {@link MAX_PATHS}.
+   * Discovery lists complete paths before partial ones, each group by
+   * descending score. Omitted from the wire when empty. */
   paths: PathView[];
   isFinal: boolean;
   cumulativeCount: number;
@@ -7606,6 +7610,8 @@ export interface RecallResponseFrame {
    * when the request set `trace = true`; absent (CBOR-omitted) otherwise. */
   trace?: RecallTrace;
   eventResult?: EventResult | null;
+  /** An opt-in checked relationship answer, present only on the final frame. */
+  checkedAnswer?: CheckedAnswer | null;
   /** The space's settled watermark when the read started: every write at or
    * below this LSN is fully visible to this read (meaning, links, facts). A
    * memory matched by text can be newer. */
@@ -7642,6 +7648,10 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("estimated_remaining", p.estimatedRemaining);
   if (p.trace != null) map.set("trace", encodeRecallTrace(p.trace));
   setOptional(map, "event_result", p.eventResult, encodeEventResult);
+  if (p.checkedAnswer != null) {
+    requireCheckedFinal(p);
+    map.set("checked_answer", encodeCheckedAnswer(p.checkedAnswer));
+  }
   map.set("settled_through_lsn", p.settledThroughLsn);
   map.set("accepted_write_lsn", p.acceptedWriteLsn);
   if (p.degraded != null) map.set("degraded", p.degraded);
@@ -7669,6 +7679,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "estimated_remaining",
     "trace",
     "event_result",
+    "checked_answer",
     "settled_through_lsn",
     "accepted_write_lsn",
     "degraded",
@@ -7708,6 +7719,10 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   };
   if (m.has("trace")) out.trace = decodeRecallTrace(field(m, "trace"));
   if (m.has("event_result")) out.eventResult = asOpt(m.get("event_result"), decodeEventResult);
+  if (m.has("checked_answer")) {
+    out.checkedAnswer = asOpt(m.get("checked_answer"), decodeCheckedAnswer);
+    if (out.checkedAnswer != null) requireCheckedFinal(out);
+  }
   if (m.has("degraded")) {
     out.degraded = asWireEnum(field(m, "degraded"), RecallDegradedWire) as RecallDegradedWire;
   }
@@ -8035,23 +8050,19 @@ export interface RecallTraceFusionItem {
   laneScores: [RetrieverNameWire, number][];
 }
 
-/** Query-embedding cost for one traced RECALL. Neither figure states whether
- * the embedding was served from a cache. */
+/** The cache-only query vector lookup in a traced RECALL. */
 export interface RecallTraceEmbed {
+  /** Zero for RECALL. */
   cueLatencyMs: number;
+  /** Wall-time of the local query vector cache lookup, in milliseconds. */
   queryLatencyMs: number;
-  /** The query vector is the cue vector, so the query side embedded nothing
-   * and `queryLatencyMs` is `0.0`. */
+  /** False for RECALL. */
   queryReusedCue: boolean;
-  /** The query-side embed was still open at the deployment's hedge delay and
-   * sent its one duplicate request; `queryLatencyMs` covers both. Absent from
-   * the wire when false. */
+  /** False for RECALL and omitted from its trace. */
   queryHedgeFired: boolean;
-  /** The query vector came from the hedge rather than the first request.
-   * Never true unless `queryHedgeFired` is. Absent from the wire when false. */
+  /** False for RECALL and omitted from its trace. */
   queryHedgeWon: boolean;
-  /** The cue went unembedded because the embedding endpoint has not verified
-   * the vector space or is unreachable, so the semantic lane did not run.
+  /** Whether no eligible cached query vector was available for a cue.
    * Absent from the wire when false. */
   semanticUnavailable: boolean;
 }
@@ -8453,11 +8464,10 @@ export interface RecallTrace {
   /** Which stage removed each row the answer cites but the caller did not
    * receive. This is what accounts for `evidenceComplete = false`. */
   resolution: RecallTraceResolution;
-  /** Query-embedding cost for this recall. */
+  /** Query vector cache lookup for this recall. */
   embed: RecallTraceEmbed;
   diagnostics: RecallTraceDiagnostics;
-  /** The graph walk of a recall that planned a chain of relations; absent
-   * (CBOR-omitted) otherwise. */
+  /** Discovery graph walk trace when one ran. Checked paths omit this trace. */
   walk?: RecallTraceWalk;
 }
 
@@ -17989,6 +17999,176 @@ const eventIncompleteReasonValues = [
   "deadline_exceeded",
   "page_budget_exhausted",
 ] as const;
+
+/** Most distinct results carried by a checked list. */
+export const MAX_CHECKED_ROWS = 10;
+/** Most distinct source memories cited across a checked result. */
+export const MAX_CHECKED_SOURCES = 10;
+
+const checkedStopValues = [
+  "unbound",
+  "binding_budget",
+  "unavailable",
+  "deadline",
+  "row_budget",
+  "work_budget",
+  "frontier_budget",
+  "page_budget",
+  "source_unavailable",
+  "unsupported_projection",
+  "premise_unproven",
+  "execution",
+] as const;
+
+export type CheckedStop = (typeof checkedStopValues)[number];
+
+export type CheckedValue =
+  | { kind: "claim"; value: ClaimValue }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "statement"; value: StatementObjectWire };
+
+export interface CheckedRow {
+  value: CheckedValue;
+  sources: bigint[];
+}
+
+export type CheckedAnswer =
+  | { status: "value"; row: CheckedRow }
+  | { status: "list"; rows: CheckedRow[] }
+  | { status: "count"; count: bigint; sources: bigint[] }
+  | { status: "absent" }
+  | { status: "ambiguous" }
+  | { status: "incomplete"; reason: CheckedStop };
+
+function requireCheckedFinal(frame: RecallResponseFrame): void {
+  if (!frame.isFinal || frame.eventResult != null) {
+    throw new CborError("a checked answer belongs on a final non-event recall frame");
+  }
+}
+
+function encodeCheckedValue(value: CheckedValue): Map<string, unknown> {
+  switch (value.kind) {
+    case "claim":
+      return new Map<string, unknown>([
+        ["kind", "claim"],
+        ["value", encodeClaimValue(value.value)],
+      ]);
+    case "boolean":
+      return new Map<string, unknown>([
+        ["kind", "boolean"],
+        ["value", asBool(value.value)],
+      ]);
+    case "statement":
+      return new Map<string, unknown>([
+        ["kind", "statement"],
+        ["value", encodeStatementObject(value.value)],
+      ]);
+  }
+}
+
+function decodeCheckedValue(value: unknown): CheckedValue {
+  const map = closedMap(value, ["kind", "value"]);
+  const data = field(map, "value");
+  switch (field(map, "kind")) {
+    case "claim":
+      return { kind: "claim", value: decodeClaimValue(data) };
+    case "boolean":
+      return { kind: "boolean", value: asBool(data) };
+    case "statement":
+      return { kind: "statement", value: decodeStatementObject(data) };
+    default:
+      throw new CborError("unknown CheckedValue variant");
+  }
+}
+
+function checkedSources(value: unknown): bigint[] {
+  return cappedArray(value, MAX_CHECKED_SOURCES).map(asU128);
+}
+
+function encodeCheckedRow(row: CheckedRow): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["value", encodeCheckedValue(row.value)],
+    ["sources", checkedSources(row.sources)],
+  ]);
+}
+
+function decodeCheckedRow(value: unknown): CheckedRow {
+  const map = closedMap(value, ["value", "sources"]);
+  return {
+    value: decodeCheckedValue(field(map, "value")),
+    sources: checkedSources(field(map, "sources")),
+  };
+}
+
+function validateCheckedRows(rows: CheckedRow[]): void {
+  cappedArray(rows, MAX_CHECKED_ROWS);
+  if (rows.length === 0) throw new CborError("a checked list must carry at least one row");
+  if (new Set(rows.flatMap((row) => row.sources)).size > MAX_CHECKED_SOURCES) {
+    throw new CborError("a checked list cites too many distinct sources");
+  }
+}
+
+function encodeCheckedAnswer(value: CheckedAnswer): Map<string, unknown> {
+  switch (value.status) {
+    case "value":
+      return new Map<string, unknown>([
+        ["status", "value"],
+        ["row", encodeCheckedRow(value.row)],
+      ]);
+    case "list":
+      validateCheckedRows(value.rows);
+      return new Map<string, unknown>([
+        ["status", "list"],
+        ["rows", value.rows.map(encodeCheckedRow)],
+      ]);
+    case "count":
+      return new Map<string, unknown>([
+        ["status", "count"],
+        ["count", asU64(value.count)],
+        ["sources", checkedSources(value.sources)],
+      ]);
+    case "absent":
+    case "ambiguous":
+      return new Map<string, unknown>([["status", value.status]]);
+    case "incomplete":
+      return new Map<string, unknown>([
+        ["status", "incomplete"],
+        ["reason", asTextEnum(value.reason, checkedStopValues)],
+      ]);
+  }
+}
+
+function decodeCheckedAnswer(value: unknown): CheckedAnswer {
+  const map = asMap(value);
+  const status = field(map, "status");
+  switch (status) {
+    case "value":
+      closedMap(map, ["status", "row"]);
+      return { status, row: decodeCheckedRow(field(map, "row")) };
+    case "list": {
+      closedMap(map, ["status", "rows"]);
+      const rows = cappedArray(field(map, "rows"), MAX_CHECKED_ROWS).map(decodeCheckedRow);
+      validateCheckedRows(rows);
+      return { status, rows };
+    }
+    case "count":
+      closedMap(map, ["status", "count", "sources"]);
+      return {
+        status,
+        count: asU64(field(map, "count")),
+        sources: checkedSources(field(map, "sources")),
+      };
+    case "absent":
+    case "ambiguous":
+      closedMap(map, ["status"]);
+      return { status };
+    case "incomplete":
+      closedMap(map, ["status", "reason"]);
+      return { status, reason: asTextEnum(field(map, "reason"), checkedStopValues) };
+    default:
+      throw new CborError("unknown CheckedAnswer variant");
+  }
+}
 
 export type EventValue =
   | { kind: "event_id"; eventId: Uint8Array }

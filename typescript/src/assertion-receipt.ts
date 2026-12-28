@@ -4,14 +4,14 @@ export type FactFieldPath = `facts[${number}]${string}`;
 const index = "0|[1-9][0-9]*";
 const factPath = new RegExp(
   String.raw`^facts\[(${index})\](?:` +
-    String.raw`\.(?:id|quote|polarity|modality|recurrence|basis|speech_act)` +
-    String.raw`|\.predicate(?:\.(?:base_form|definition|symmetric))?` +
+    String.raw`\.(?:id|quote|polarity|modality|recurrence|basis|speech_act|holding)` +
+    String.raw`|\.predicate(?:\.(?:base_form|definition|symmetric|text))?` +
     String.raw`|\.property(?:\.(?:name|values|known))?` +
-    String.raw`|\.time(?:\.(?:value|precision|anchor|quote))?` +
-    String.raw`|\.value_time(?:\.(?:value|precision|quote))?` +
+    String.raw`|\.time(?:\.(?:value|precision|anchor|quote|rule|approximate))?` +
+    String.raw`|\.value_time(?:\.(?:value|precision|quote|rule|approximate))?` +
     String.raw`|\.source(?:\.(?:who|relayed_by))?` +
-    String.raw`|\.roles(?:\[(${index})\](?:\.(?:role|quote|value|name|kind|ref))?)?` +
-    String.raw`|\.circumstances(?:\[(${index})\](?:\.(?:kind|quote|value))?)?` +
+    String.raw`|\.roles(?:\[(${index})\](?:\.(?:role|quote|value|name|kind|ref|holder|class|quantity|flag))?)?` +
+    String.raw`|\.circumstances(?:\[(${index})\](?:\.(?:kind|quote|value|quantity))?)?` +
     String.raw`|\.links(?:\[(${index})\](?:\.(?:relation|target))?)?)?$`,
 );
 

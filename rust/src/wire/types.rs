@@ -19,7 +19,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::{
-    event_operator::*, hit_evidence::*, multihop_trace::*, recall_paths::*, time_window::*,
+    checked_answer::*, event_operator::*, hit_evidence::*, multihop_trace::*, recall_paths::*,
+    time_window::*,
 };
 pub use crate::assertion_values::*;
 
@@ -1331,6 +1332,20 @@ pub enum WantWire {
     /// Bounded memories: the honest shape for a cue that is not claim-shaped,
     /// and the only shape with a bound. What an omitted `want` resolves to.
     Passages = 3,
+    /// A checked relationship value or existence result.
+    Checked = 4,
+    /// The distinct values of a checked relationship projection.
+    CheckedList = 5,
+    /// The count of distinct values of a checked relationship projection.
+    CheckedCount = 6,
+}
+
+impl WantWire {
+    /// Whether the caller requested checked relationship projection.
+    #[must_use]
+    pub const fn is_checked(self) -> bool {
+        matches!(self, Self::Checked | Self::CheckedList | Self::CheckedCount)
+    }
 }
 
 /// The shape a RECALL answer came back in.
@@ -1951,8 +1966,8 @@ pub struct RecallResponseFrame {
     /// past the hit limit. Omitted from the wire when empty.
     #[serde(default, skip_serializing_if = "Sets::is_empty")]
     pub sets: Sets,
-    /// The graph paths a cue's chain of relations walked from its bound
-    /// subjects: complete paths first. Omitted from the wire when empty.
+    /// Discovery paths in complete-first order, or one complete checked path.
+    /// Omitted from the wire when empty.
     #[serde(default, skip_serializing_if = "Paths::is_empty")]
     pub paths: Paths,
     pub is_final: bool,
@@ -1964,6 +1979,9 @@ pub struct RecallResponseFrame {
     pub trace: Option<Box<RecallTrace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_result: Option<EventResultWire>,
+    /// Result of an opt-in checked relationship query, on the final frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_answer: Option<Box<CheckedAnswerWire>>,
     /// The space's settled watermark when the read started: every write at or
     /// below this LSN is fully visible to this read (meaning, links, facts).
     /// A memory matched by text can be newer.
@@ -1992,10 +2010,8 @@ pub struct RecallResponseFrame {
 )]
 #[repr(u8)]
 pub enum RecallDegradedWire {
-    /// The embedding endpoint has not verified the deployment's vector space
-    /// or is unreachable, so the cue was not embedded and the answer was read
-    /// without the semantic lane: term, entity and structured matches only.
-    /// A later recall reads the full pipeline once the endpoint answers.
+    /// The cue has no eligible cached query vector. Recall uses local term,
+    /// entity and structured matches without the semantic lane.
     SemanticUnavailable = 0,
     /// The graph walk of a chain of relations stopped at the deadline before
     /// its last relation: the frame's paths include partial ones marked
@@ -2083,7 +2099,7 @@ pub struct RecallTrace {
     /// Query-embedding cost for this recall.
     pub embed: RecallTraceEmbed,
     pub diagnostics: RecallTraceDiagnostics,
-    /// The graph walk of a recall that planned a chain of relations.
+    /// Trace of the discovery graph walk, present only when that walk ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walk: Option<RecallTraceWalk>,
 }
@@ -2633,28 +2649,23 @@ pub struct RecallTraceFusionItem {
     pub lane_scores: Vec<(RetrieverNameWire, f32)>,
 }
 
-/// Query-embedding cost for one traced RECALL. Neither figure states whether
-/// the embedding was served from a cache.
+/// The cache-only query vector lookup in a traced RECALL.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceEmbed {
+    /// Zero for RECALL.
     pub cue_latency_ms: f64,
+    /// Wall-time of the local query vector cache lookup, in milliseconds.
     pub query_latency_ms: f64,
-    /// The query vector is the cue vector, so the query side embedded nothing
-    /// and `query_latency_ms` is `0.0`.
+    /// False for RECALL.
     pub query_reused_cue: bool,
-    /// Whether the query embed was still open at the deployment's hedge delay
-    /// and sent its one duplicate request; `query_latency_ms` covers both.
-    /// Absent from the wire when false.
+    /// False for RECALL and omitted from its trace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub query_hedge_fired: bool,
-    /// Whether the query vector came from the hedge rather than the first
-    /// request. Never true unless `query_hedge_fired` is. Absent from the wire
-    /// when false.
+    /// False for RECALL and omitted from its trace.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub query_hedge_won: bool,
-    /// Whether the cue went unembedded because the embedding endpoint has not
-    /// verified the vector space or is unreachable, so the semantic lane did
-    /// not run. Absent from the wire when false.
+    /// Whether no eligible cached query vector was available for a cue.
+    /// Absent from the wire when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub semantic_unavailable: bool,
 }
@@ -4755,10 +4766,9 @@ pub enum ErrorCodeWire {
     /// [`Self::ShardStorageFaulted`], this needs operator action and must not
     /// be retried.
     UnrecoverableInternal = 0x00A1,
-    /// The embedding endpoint answers in another vector space than the one
-    /// the deployment's vectors live in, so a semantic read is refused. Held
-    /// for the life of the process: an operator points the deployment back
-    /// at an endpoint serving its space and restarts it. Must not be retried.
+    /// The configured endpoint serves a different vector space. Operations
+    /// that require that endpoint are refused for the life of the process.
+    /// An operator must restore the matching endpoint and restart Brain.
     VectorSpaceMismatch = 0x00A2,
     // Typed-graph.
     // `SchemaInvalid` (0x0120) was removed. A schema that fails validation is

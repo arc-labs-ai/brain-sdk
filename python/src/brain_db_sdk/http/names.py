@@ -40,11 +40,9 @@ EmptyReason = Literal["no_cell", "no_current_claim", "not_in_force", "unknown"]
 ShapeDisposition = Literal["not_declared", "honoured", "displaced", "unknown"]
 Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: The part of the read pipeline a recall answered without.
-#: ``semantic_unavailable``: the embedding endpoint has not verified the
-#: deployment's vector space or is unreachable, so the query was not embedded
-#: and the answer was read without the semantic lane — term, entity and
-#: structured matches only. A later recall reads the full pipeline once the
-#: endpoint answers. ``graph_walk``: the walk of the query's chain of relations
+#: ``semantic_unavailable``: the cue has no eligible cached query vector, so
+#: recall uses local term, entity and structured matches.
+#: ``graph_walk``: the walk of the query's chain of relations
 #: stopped at the deadline before its last relation, so ``paths`` includes
 #: partial ones stopped at ``deadline``; a recall that also lost semantic
 #: information reports that value instead. ``semantic_partial``: the semantic

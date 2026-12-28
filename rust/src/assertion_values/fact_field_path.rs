@@ -78,9 +78,11 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
         | ".property"
         | ".value_time"
         | ".speech_act"
+        | ".holding"
         | ".predicate.base_form"
         | ".predicate.definition"
         | ".predicate.symmetric"
+        | ".predicate.text"
         | ".property.name"
         | ".property.values"
         | ".property.known"
@@ -88,9 +90,13 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
         | ".time.precision"
         | ".time.anchor"
         | ".time.quote"
+        | ".time.rule"
+        | ".time.approximate"
         | ".value_time.value"
         | ".value_time.precision"
         | ".value_time.quote"
+        | ".value_time.rule"
+        | ".value_time.approximate"
         | ".source.who"
         | ".source.relayed_by" => true,
         _ => {
@@ -101,9 +107,20 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
                 (field, rest),
                 (
                     ".roles",
-                    "" | ".role" | ".quote" | ".value" | ".name" | ".kind" | ".ref"
-                ) | (".circumstances", "" | ".kind" | ".quote" | ".value")
-                    | (".links", "" | ".relation" | ".target")
+                    "" | ".role"
+                        | ".quote"
+                        | ".value"
+                        | ".name"
+                        | ".kind"
+                        | ".ref"
+                        | ".holder"
+                        | ".class"
+                        | ".quantity"
+                        | ".flag"
+                ) | (
+                    ".circumstances",
+                    "" | ".kind" | ".quote" | ".value" | ".quantity"
+                ) | (".links", "" | ".relation" | ".target")
             )
         }
     };

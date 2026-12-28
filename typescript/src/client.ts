@@ -706,7 +706,7 @@ export class BrainClient {
     request: RecallRequest,
     options: CallOptions = {},
   ): Promise<Answered<RecallResponseFrame[]>> {
-    return this.streamed(
+    const response = await this.streamed(
       Opcode.RecallReq,
       Opcode.RecallResp,
       "RECALL_RESP",
@@ -714,6 +714,10 @@ export class BrainClient {
       decodeRecallResponse,
       options,
     );
+    if (response.value.slice(0, -1).some((frame) => frame.checkedAnswer != null)) {
+      throw new ProtocolError("a checked answer belongs on the last recall frame");
+    }
+    return response;
   }
 
   /**
