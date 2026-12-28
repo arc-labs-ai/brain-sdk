@@ -457,9 +457,7 @@ def test_native_optional_status_and_subscription_fields(omit):
         "from_cursor",
     )
     check(
-        SubscriptionEvent(
-            EventType.ENCODED, 1, 0, "memory", 0, 0.0, 1, TARGET, None, None, None, None, None
-        ),
+        SubscriptionEvent(EventType.ENCODED, 1, 0, "memory", 0, 0.0, 1, TARGET, None, None),
         "journal",
     )
     check(UnsubscribeResponse(1), "final_cursor")
@@ -589,9 +587,6 @@ async def _native_resume():
         0.0,
         1,
         TARGET,
-        None,
-        None,
-        None,
         None,
         None,
         LifecycleEvent(cursor, TARGET, 0, 1, LifecycleState("settled")),
