@@ -37,7 +37,7 @@ def _entity_value(entity: t.EntityRef) -> t.ClaimEntityValue:
 
 def _edge(from_: t.EntityRef, to: t.ClaimValue, memory_id: int) -> t.PathEdge:
     return t.PathEdge(
-        statement=bytes([0x5A]) * 16,
+        evidence=t.PathEdgeClaimEvidence(bytes([0x5A]) * 16),
         relation=t.ClaimRelation("prescribes", "sense"),
         direction="forward",
         from_=from_,
@@ -383,3 +383,102 @@ def test_a_premise_held_only_by_another_subject_is_unknown_with_other_holder() -
     assert decoded.found == [BRANDT.id]
     value["premise"] = {**premise, "unknown": 6}
     assert "PremiseUnknownWire" in _decode_error(value)
+
+
+def test_a_path_edge_names_the_claim_or_the_projected_relation_it_crossed() -> None:
+    def role(slot: str) -> dict[str, Any]:
+        return {"slot": slot}
+
+    relation = {
+        "assertion_relation": {
+            "relation_id": bytes([0x3C]) * 16,
+            "from_role": role("subject"),
+            "to_role": role("object"),
+            "time": {"unknown": {"axis": "occurred"}},
+        }
+    }
+    frame = _encoded(_frame_with_paths())
+    frame["paths"][0]["edges"][0]["evidence"] = relation
+    decoded = _decodes(frame)
+    projected = decoded.paths[0].edges[0].evidence
+    assert isinstance(projected, t.AssertionPathEdge), projected
+    assert projected.relation_id == bytes([0x3C]) * 16
+    assert projected.from_role.slot == "subject"
+    assert projected.to_role.slot == "object"
+    assert projected.time == t.UnknownAssertionTime("occurred")
+    claim = decoded.paths[0].edges[1].evidence
+    assert claim == t.PathEdgeClaimEvidence(bytes([0x5A]) * 16)
+    assert _encoded(decoded) == frame
+
+
+def test_a_path_edge_without_evidence_or_with_a_bare_statement_is_refused() -> None:
+    frame = _encoded(_frame_with_paths())
+    edge = frame["paths"][0]["edges"][0]
+    edge["statement"] = edge.pop("evidence")["claim"]["statement_id"]
+    assert "statement" in _decode_error(frame)
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        "object",
+        "recipient",
+        "participant",
+        "destination",
+        "location",
+        "origin",
+        "subject",
+        "content",
+        "about",
+        "time",
+        "reason",
+        "manner",
+        "condition",
+        "quantity",
+    ],
+)
+def test_a_projected_relation_end_decodes_every_participant_slot(slot: str) -> None:
+    stated = {
+        "stated": {
+            "axis": "valid",
+            "bounds": {"start": {"known": {"Instant": 10}}, "end": "open"},
+            "precision": "Day",
+            "approximate": True,
+            "anchor": {"source_recorded": None},
+        }
+    }
+    frame = _encoded(_frame_with_paths())
+    frame["paths"][0]["edges"][0]["evidence"] = {
+        "assertion_relation": {
+            "relation_id": bytes([0x3C]) * 16,
+            "from_role": {"slot": slot},
+            "to_role": {"slot": "qualifier", "name": "dosage"},
+            "time": stated,
+        }
+    }
+    decoded = _decodes(frame)
+    projected = decoded.paths[0].edges[0].evidence
+    assert isinstance(projected, t.AssertionPathEdge)
+    assert projected.from_role == t.RelationRole(slot)  # type: ignore[arg-type]
+    assert projected.to_role == t.RelationRole("qualifier", "dosage")
+    assert projected.time == t.StatedAssertionTime(
+        "valid",
+        t.AssertionTimeBounds({"known": {"Instant": 10}}, "open"),
+        "Day",
+        True,
+        {"source_recorded": None},
+    )
+    assert _encoded(decoded) == frame
+
+
+def test_an_unknown_relation_slot_is_refused() -> None:
+    frame = _encoded(_frame_with_paths())
+    frame["paths"][0]["edges"][0]["evidence"] = {
+        "assertion_relation": {
+            "relation_id": bytes([0x3C]) * 16,
+            "from_role": {"slot": "instrument"},
+            "to_role": {"slot": "object"},
+            "time": {"unknown": {"axis": "occurred"}},
+        }
+    }
+    assert "instrument" in _decode_error(frame)

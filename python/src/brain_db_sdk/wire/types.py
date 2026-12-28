@@ -5012,6 +5012,158 @@ class ClaimSources:
         )
 
 
+# The clock a projected assertion interval applies to.
+AssertionTimeAxis = Literal["occurred", "valid", "recorded"]
+_assertion_time_axes: tuple[AssertionTimeAxis, ...] = get_args(AssertionTimeAxis)
+
+
+@dataclass(frozen=True)
+class AssertionTimeBounds:
+    """The inclusive lower and exclusive upper bounds of a projected interval."""
+
+    start: TimeBound
+    end: TimeBound
+
+    def to_map(self) -> dict[str, Any]:
+        return {"start": self.start, "end": self.end}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AssertionTimeBounds:
+        _closed_map(m, "start", "end")
+        return cls(_decode_time_bound(m["start"]), _decode_time_bound(m["end"]))
+
+
+class _SourceCreatedTimeAnchor(TypedDict):
+    source_created: TimePoint | None
+
+
+class _SourceRecordedTimeAnchor(TypedDict):
+    source_recorded: TimePoint | None
+
+
+class _AssertionOrdinalAnchor(TypedDict):
+    ordinal: int
+    relation: AnchorRelation
+
+
+class _AssertionOrdinalTimeAnchor(TypedDict):
+    assertion: _AssertionOrdinalAnchor
+
+
+# What positions a projected interval on its clock: nothing (``absolute``),
+# the source's creation or record time when known, or another assertion of
+# the same memory by ordinal.
+ProjectedTimeAnchor = (
+    Literal["absolute"]
+    | _SourceCreatedTimeAnchor
+    | _SourceRecordedTimeAnchor
+    | _AssertionOrdinalTimeAnchor
+)
+
+
+def _decode_projected_time_anchor(value: object) -> ProjectedTimeAnchor:
+    if value == "absolute":
+        return "absolute"
+    tag, entry = _event_tagged(value)
+    if tag == "source_created":
+        return _SourceCreatedTimeAnchor(source_created=_optional_value(entry, _decode_time_point))
+    if tag == "source_recorded":
+        return _SourceRecordedTimeAnchor(source_recorded=_optional_value(entry, _decode_time_point))
+    if tag == "assertion":
+        m = _as_map(entry)
+        _closed_map(m, "ordinal", "relation")
+        return _AssertionOrdinalTimeAnchor(
+            assertion=_AssertionOrdinalAnchor(
+                ordinal=_wire_uint(m["ordinal"], "ordinal", 32),
+                relation=_event_variant(m["relation"], get_args(AnchorRelation)),
+            )
+        )
+    raise ValueError(f"unknown time anchor: {tag!r}")
+
+
+@dataclass(frozen=True)
+class UnknownAssertionTime:
+    """An assertion states no time on ``axis``."""
+
+    axis: AssertionTimeAxis
+
+    def to_map(self) -> dict[str, Any]:
+        return {"unknown": {"axis": self.axis}}
+
+
+@dataclass(frozen=True)
+class StatedAssertionTime:
+    """The interval an assertion states on ``axis``."""
+
+    axis: AssertionTimeAxis
+    bounds: AssertionTimeBounds
+    precision: TimePrecision
+    approximate: bool
+    anchor: ProjectedTimeAnchor
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "stated": {
+                "axis": self.axis,
+                "bounds": self.bounds.to_map(),
+                "precision": self.precision,
+                "approximate": self.approximate,
+                "anchor": self.anchor,
+            }
+        }
+
+
+# An assertion's time on one clock: unknown, or a stated interval.
+ProjectedAssertionTime = Union[UnknownAssertionTime, StatedAssertionTime]
+
+
+def _decode_projected_assertion_time(value: object) -> ProjectedAssertionTime:
+    tag, entry = _event_tagged(value)
+    m = _as_map(entry)
+    if tag == "unknown":
+        _closed_map(m, "axis")
+        return UnknownAssertionTime(_event_variant(m["axis"], _assertion_time_axes))
+    if tag == "stated":
+        _closed_map(m, "axis", "bounds", "precision", "approximate", "anchor")
+        return StatedAssertionTime(
+            _event_variant(m["axis"], _assertion_time_axes),
+            AssertionTimeBounds.from_map(_as_map(m["bounds"])),
+            _event_variant(m["precision"], get_args(TimePrecision)),
+            _wire_bool(m["approximate"]),
+            _decode_projected_time_anchor(m["anchor"]),
+        )
+    raise ValueError(f"unknown variant: {tag!r}")
+
+
+@dataclass(frozen=True)
+class CitedAssertionTime:
+    """The interval one supporting assertion states, and where its source cites it."""
+
+    assertion_id: AssertionId
+    # The half-open byte range of the assertion in its source text.
+    citation: Span
+    time: ProjectedAssertionTime
+    recorded_at_unix_nanos: int  # u64
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertion_id": self.assertion_id,
+            "citation": self.citation,
+            "time": self.time.to_map(),
+            "recorded_at_unix_nanos": self.recorded_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> CitedAssertionTime:
+        _closed_map(m, "assertion_id", "citation", "time", "recorded_at_unix_nanos")
+        return cls(
+            _decode_assertion_id(m["assertion_id"]),
+            _decode_span(m["citation"]),
+            _decode_projected_assertion_time(m["time"]),
+            _wire_uint(m["recorded_at_unix_nanos"], "recorded_at_unix_nanos", 64),
+        )
+
+
 @dataclass
 class HitClaim:
     """One claim a recalled memory evidences, attributed to its holder."""
@@ -5032,9 +5184,16 @@ class HitClaim:
     event_at_unix_nanos: Optional[int]
     currency: ClaimCurrency
     sources: ClaimSources
+    # Time and precision of the source assertions that support this claim, at
+    # most ``MAX_LISTED_CLAIM_SOURCES``; omitted from the CBOR map when None.
+    assertion_times: Optional[list[CitedAssertionTime]] = None
+
+    def __post_init__(self) -> None:
+        if self.assertion_times is not None:
+            _check_cap(self.assertion_times, MAX_LISTED_CLAIM_SOURCES, "assertion_times")
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "holder": _optional_map(self.holder),
             "subject_text": self.subject_text,
             "relation": self.relation.to_map(),
@@ -5046,6 +5205,9 @@ class HitClaim:
             "currency": self.currency,
             "sources": self.sources.to_map(),
         }
+        if self.assertion_times is not None:
+            m["assertion_times"] = [time.to_map() for time in self.assertion_times]
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> HitClaim:
@@ -5064,6 +5226,13 @@ class HitClaim:
             None if event_at is None else _wire_uint(event_at, "event_at_unix_nanos"),
             _event_variant(m["currency"], _claim_currencies),
             ClaimSources.from_map(_as_map(m["sources"])),
+            _optional_value(
+                m.get("assertion_times"),
+                lambda rows: [
+                    CitedAssertionTime.from_map(_as_map(row))
+                    for row in _capped_array(rows, MAX_LISTED_CLAIM_SOURCES, "assertion_times")
+                ],
+            ),
         )
 
 
@@ -5443,12 +5612,65 @@ class PathMemory:
         )
 
 
+@dataclass(frozen=True)
+class PathEdgeClaimEvidence:
+    """A path edge crossed a stored claim."""
+
+    statement_id: bytes  # 16-byte CBOR byte string
+
+    def to_map(self) -> dict[str, Any]:
+        return {"claim": {"statement_id": self.statement_id}}
+
+
+@dataclass(frozen=True)
+class AssertionPathEdge:
+    """A relation an assertion projects: its identity, the roles of the edge's
+    two ends, and the assertion's time."""
+
+    relation_id: bytes  # 16-byte CBOR byte string
+    from_role: RelationRole
+    to_role: RelationRole
+    time: ProjectedAssertionTime
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertion_relation": {
+                "relation_id": self.relation_id,
+                "from_role": self.from_role.to_map(),
+                "to_role": self.to_role.to_map(),
+                "time": self.time.to_map(),
+            }
+        }
+
+
+# The stored row a path edge crossed, with its temporal evidence: a stored
+# claim, or a relation an assertion projects.
+PathEdgeEvidence = Union[PathEdgeClaimEvidence, AssertionPathEdge]
+
+
+def _decode_path_edge_evidence(value: object) -> PathEdgeEvidence:
+    tag, body = _event_tagged(value)
+    m = _as_map(body)
+    if tag == "claim":
+        _closed_map(m, "statement_id")
+        return PathEdgeClaimEvidence(_wire_uuid(m["statement_id"], "statement_id"))
+    if tag == "assertion_relation":
+        _closed_map(m, "relation_id", "from_role", "to_role", "time")
+        return AssertionPathEdge(
+            _wire_uuid(m["relation_id"], "relation_id"),
+            RelationRole.from_map(_as_map(m["from_role"])),
+            RelationRole.from_map(_as_map(m["to_role"])),
+            _decode_projected_assertion_time(m["time"]),
+        )
+    raise ValueError(f"unknown variant: {tag!r}")
+
+
 @dataclass
 class PathEdge:
-    """One claim a path crossed: ``from_`` is the end the path entered at,
-    ``to`` the end it left by."""
+    """One relation or terminal claim a path crossed: ``from_`` is the end the
+    path entered at, ``to`` the end it left by."""
 
-    statement: bytes  # 16-byte CBOR byte string
+    evidence: PathEdgeEvidence
     relation: ClaimRelation
     direction: PathDirection
     # Carried under the wire key ``from``.
@@ -5463,7 +5685,7 @@ class PathEdge:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "statement": self.statement,
+            "evidence": self.evidence.to_map(),
             "relation": self.relation.to_map(),
             "direction": self.direction,
             "from": self.from_.to_map(),
@@ -5473,10 +5695,10 @@ class PathEdge:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> PathEdge:
-        _closed_map(m, "statement", "relation", "direction", "from", "to", "memories")
+        _closed_map(m, "evidence", "relation", "direction", "from", "to", "memories")
         memories = _capped_array(m["memories"], MAX_EDGE_MEMORIES, "memories")
         return cls(
-            _wire_uuid(m["statement"], "statement"),
+            _decode_path_edge_evidence(m["evidence"]),
             ClaimRelation.from_map(_as_map(m["relation"])),
             _event_variant(m["direction"], _path_directions),
             EntityRef.from_map(_as_map(m["from"])),
@@ -13055,7 +13277,21 @@ class StatementListResponseFrame:
 
 
 GenericRelationSlot = Literal[
-    "object", "recipient", "participant", "destination", "location", "origin", "qualifier"
+    "object",
+    "recipient",
+    "participant",
+    "destination",
+    "location",
+    "origin",
+    "qualifier",
+    "subject",
+    "content",
+    "about",
+    "time",
+    "reason",
+    "manner",
+    "condition",
+    "quantity",
 ]
 """The structural slot of an edge's target in the assertion that projects it."""
 

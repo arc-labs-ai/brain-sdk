@@ -377,3 +377,115 @@ def test_omitted_evidence_follows_relevance_in_the_trace_diagnostics() -> None:
     )
     keys = list(diagnostics.to_map())
     assert keys[-2:] == ["relevance", "omitted_evidence"]
+
+
+def _hit_claim(frame: dict[str, Any]) -> dict[str, Any]:
+    return _hit(frame)["claims"][0]
+
+
+def test_a_hit_claim_carries_the_cited_times_of_its_supporting_assertions() -> None:
+    def assertion_id(ordinal: int) -> dict[str, Any]:
+        return {"memory_id": 1 << 16, "generation": 2, "ordinal": ordinal}
+
+    stated = {
+        "stated": {
+            "axis": "occurred",
+            "bounds": {"start": {"known": {"Instant": 10}}, "end": "open"},
+            "precision": "Day",
+            "approximate": False,
+            "anchor": {"assertion": {"ordinal": 0, "relation": "after"}},
+        }
+    }
+    unknown = {"unknown": {"axis": "valid"}}
+
+    def cited(ordinal: int, time: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "assertion_id": assertion_id(ordinal),
+            "citation": {"start": 0, "end": 12},
+            "time": time,
+            "recorded_at_unix_nanos": 99,
+        }
+
+    frame = _recall_frame()
+    _hit_claim(frame)["assertion_times"] = [cited(1, stated), cited(2, unknown)]
+    decoded = _decodes(frame)
+    times = decoded.memories[0].claims[0].assertion_times
+    assert times is not None, "the claim's assertion times decode"
+    assert len(times) == 2
+    assert times[0].assertion_id["ordinal"] == 1
+    assert times[0].citation == {"start": 0, "end": 12}
+    assert times[0].recorded_at_unix_nanos == 99
+    assert times[0].time == t.StatedAssertionTime(
+        axis="occurred",
+        bounds=t.AssertionTimeBounds(start={"known": {"Instant": 10}}, end="open"),
+        precision="Day",
+        approximate=False,
+        anchor={"assertion": {"ordinal": 0, "relation": "after"}},
+    )
+    assert times[1].time == t.UnknownAssertionTime("valid")
+    back = from_cbor(encode_payload(decoded))
+    assert isinstance(back, dict)
+    assert _hit_claim(back)["assertion_times"] == _hit_claim(frame)["assertion_times"]
+
+
+def test_a_hit_claim_without_assertion_times_omits_the_key() -> None:
+    frame = _recall_frame()
+    assert "assertion_times" not in _hit_claim(frame)
+    decoded = _decodes(frame)
+    assert decoded.memories[0].claims[0].assertion_times is None
+    back = from_cbor(encode_payload(decoded))
+    assert isinstance(back, dict)
+    assert "assertion_times" not in _hit_claim(back)
+
+
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        "absolute",
+        {"source_created": None},
+        {"source_created": {"Instant": -5}},
+        {"source_recorded": {"Instant": 3}},
+    ],
+)
+def test_every_projected_time_anchor_round_trips(anchor: object) -> None:
+    frame = _recall_frame()
+    _hit_claim(frame)["assertion_times"] = [
+        {
+            "assertion_id": {"memory_id": 1 << 16, "generation": 2, "ordinal": 0},
+            "citation": {"start": 0, "end": 4},
+            "time": {
+                "stated": {
+                    "axis": "recorded",
+                    "bounds": {"start": "unknown", "end": {"uncertain": {"Instant": 20}}},
+                    "precision": "Hour",
+                    "approximate": True,
+                    "anchor": anchor,
+                }
+            },
+            "recorded_at_unix_nanos": 1,
+        }
+    ]
+    decoded = _decodes(frame)
+    (cited,) = decoded.memories[0].claims[0].assertion_times or []
+    assert isinstance(cited.time, t.StatedAssertionTime)
+    assert cited.time.anchor == anchor
+    back = from_cbor(encode_payload(decoded))
+    assert isinstance(back, dict)
+    assert _hit_claim(back)["assertion_times"] == _hit_claim(frame)["assertion_times"]
+
+
+def test_assertion_times_over_the_listed_source_cap_or_with_an_unknown_axis_are_refused() -> None:
+    row = {
+        "assertion_id": {"memory_id": 1 << 16, "generation": 2, "ordinal": 0},
+        "citation": {"start": 0, "end": 4},
+        "time": {"unknown": {"axis": "valid"}},
+        "recorded_at_unix_nanos": 1,
+    }
+    frame = _recall_frame()
+    _hit_claim(frame)["assertion_times"] = [row] * (t.MAX_LISTED_CLAIM_SOURCES + 1)
+    _decode_error(frame, t.TooMany)
+    frame = _recall_frame()
+    bad = copy.deepcopy(row)
+    bad["time"] = {"unknown": {"axis": "imagined"}}
+    _hit_claim(frame)["assertion_times"] = [bad]
+    assert "imagined" in _decode_error(frame)
