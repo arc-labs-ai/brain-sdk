@@ -119,7 +119,7 @@ impl TryFrom<CheckedAnswerFields> for CheckedAnswerWire {
     type Error = &'static str;
 
     fn try_from(fields: CheckedAnswerFields) -> Result<Self, Self::Error> {
-        use CheckedStatus::*;
+        use CheckedStatus::{Absent, Ambiguous, Count, Incomplete, List, Value};
 
         match (
             fields.status,

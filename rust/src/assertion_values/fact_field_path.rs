@@ -83,6 +83,7 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
         | ".predicate.definition"
         | ".predicate.symmetric"
         | ".predicate.text"
+        | ".predicate.known"
         | ".property.name"
         | ".property.values"
         | ".property.known"
@@ -117,6 +118,9 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
                         | ".class"
                         | ".quantity"
                         | ".flag"
+                        | ".known"
+                        | ".identity"
+                        | ".members"
                 ) | (
                     ".circumstances",
                     "" | ".kind" | ".quote" | ".value" | ".quantity"

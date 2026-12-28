@@ -26,6 +26,7 @@ use brain_db_sdk::wire::frame::Frame;
 use brain_db_sdk::wire::types::*;
 use serde::de::DeserializeOwned;
 
+mod memory_inspect_evidence;
 mod recall_evidence;
 mod recall_paths;
 

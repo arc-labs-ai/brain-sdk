@@ -310,8 +310,8 @@ pub struct AssertionFillerView {
 ///
 /// - Chat "I moved" by Nate →
 ///   `{"span":{..},"label":"speaker","resolution":{"basis":"declared","agent":"creator"}}`.
-/// - Chat "he called", nothing names him →
-///   `{"span":{..},"label":"pro_form","resolution":{"basis":"unresolved"}}`.
+/// - Retail chat "customers love it" →
+///   `{"span":{..},"label":"described","resolution":{"basis":"generic"}}`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleReferenceView {
@@ -556,6 +556,9 @@ pub enum ComposeFailure {
     Unavailable,
     InvalidOutput,
     LimitExceeded,
+    /// The provider served the call, but the model's reply holds no
+    /// composition; the memory settles with no facts from that window.
+    Declined,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
