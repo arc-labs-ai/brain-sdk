@@ -12,6 +12,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from sdk_tools.protocol.binding_sources import extract_python, extract_typescript
+from sdk_tools.protocol.gate import generate
+from sdk_tools.protocol.refresh import generate_committed_manifest
 from sdk_tools.shared import camel_to_snake
 
 from .support import (
@@ -138,6 +140,9 @@ class ManifestPinEvidence(unittest.TestCase):
         binary = manifest_binary(release=True)
         with tempfile.TemporaryDirectory() as directory:
             source = archive_pin(directory)
+            status, generated = generate_committed_manifest(SDK, Path(directory), generate)
+            self.assertEqual(status, 0)
+            self.assertEqual(generated, (SDK / "conformance/protocol.json").read_bytes())
             self.assertEqual(
                 subprocess.check_output([binary, source]),
                 (FIXTURES / "wire/pinned-engine-wire.json").read_bytes(),
