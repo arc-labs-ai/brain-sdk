@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::hit_evidence::{
     Capped, ClaimRelationWire, ClaimValueWire, EntityRefWire, EvidenceBoundError, OccurrenceQuote,
+    ProjectedAssertionTime,
 };
-use super::types::{WireMemoryId, WireUuid};
+use super::types::{RelationRole, WireMemoryId, WireUuid};
 
 /// Most paths one recall frame carries: the frame's capped-collection bound.
 pub const MAX_PATHS: usize = 6;
@@ -54,12 +55,37 @@ pub struct PathMemoryWire {
     pub quote: Option<OccurrenceQuote>,
 }
 
-/// One claim a path crossed.
+/// The stored row a path edge crossed, with its temporal evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PathEdgeEvidenceWire {
+    /// A stored claim.
+    Claim {
+        #[serde(with = "crate::wire::cbor::byte_array16")]
+        statement_id: WireUuid,
+    },
+    /// A relation an assertion projects, with the roles its ends fill and
+    /// the assertion's time.
+    AssertionRelation(Box<AssertionPathEdgeWire>),
+}
+
+/// A relation an assertion projects: its identity, the roles of the edge's
+/// two ends, and the assertion's time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssertionPathEdgeWire {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub relation_id: WireUuid,
+    pub from_role: RelationRole,
+    pub to_role: RelationRole,
+    pub time: ProjectedAssertionTime,
+}
+
+/// One relation or terminal claim a path crossed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathEdgeWire {
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub statement: WireUuid,
+    pub evidence: PathEdgeEvidenceWire,
     pub relation: ClaimRelationWire,
     pub direction: PathDirectionWire,
     pub from: EntityRefWire,

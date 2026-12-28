@@ -27,7 +27,9 @@ fn entity_value(entity: EntityRefWire) -> ClaimValueWire {
 
 fn edge(from: EntityRefWire, to: ClaimValueWire, memory_id: u128) -> PathEdgeWire {
     PathEdgeWire {
-        statement: [0x5a; 16],
+        evidence: PathEdgeEvidenceWire::Claim {
+            statement_id: [0x5a; 16],
+        },
         relation: ClaimRelationWire {
             label: "prescribes".to_owned(),
             class: RelationClassWire::Sense,
@@ -406,4 +408,52 @@ fn a_premise_held_only_by_another_subject_is_unknown_with_other_holder() {
     assert!(
         from_cbor_bytes::<PremiseUnknownWire>(&to_cbor_bytes(&Value::Integer(6.into()))).is_err()
     );
+}
+
+#[test]
+fn a_path_edge_names_the_claim_or_the_projected_relation_it_crossed() {
+    let text = |value: &str| Value::Text(value.to_owned());
+    let role = |slot: &str| Value::Map(vec![(text("slot"), text(slot))]);
+    let relation = Value::Map(vec![(
+        text("assertion_relation"),
+        Value::Map(vec![
+            (text("relation_id"), Value::Bytes(vec![0x3c; 16])),
+            (text("from_role"), role("participant")),
+            (text("to_role"), role("object")),
+            (
+                text("time"),
+                Value::Map(vec![(
+                    text("unknown"),
+                    Value::Map(vec![(text("axis"), text("occurred"))]),
+                )]),
+            ),
+        ]),
+    )]);
+    let mut frame = encoded(&frame_with_paths());
+    let first = &mut cbor_field_mut(first_path_mut(&mut frame), "edges")
+        .as_array_mut()
+        .unwrap()[0];
+    *cbor_field_mut(first, "evidence") = relation;
+    let decoded = decode(&frame).unwrap();
+    let edge = &decoded.paths[0].edges()[0];
+    let PathEdgeEvidenceWire::AssertionRelation(projected) = &edge.evidence else {
+        panic!("a projected relation edge: {:?}", edge.evidence);
+    };
+    assert_eq!(projected.relation_id, [0x3c; 16]);
+    assert_eq!(projected.from_role.slot, GenericRelationSlot::Participant);
+    assert_eq!(projected.to_role.slot, GenericRelationSlot::Object);
+    assert_eq!(
+        projected.time,
+        ProjectedAssertionTime::Unknown {
+            axis: AssertionTimeAxis::Occurred
+        }
+    );
+    let claim = &decoded.paths[0].edges()[1];
+    assert_eq!(
+        claim.evidence,
+        PathEdgeEvidenceWire::Claim {
+            statement_id: [0x5a; 16]
+        }
+    );
+    assert_eq!(encoded(&decoded), frame);
 }
