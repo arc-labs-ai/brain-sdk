@@ -16,6 +16,7 @@ from .bindings import (
     ts_decimal_keys,
     ts_types,
 )
+from .bodies import ALWAYS, MAYBE, NEVER
 from .routes import CLIENTS, TS_JSON, TYPES, normalize
 
 
@@ -150,11 +151,32 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
             continue
         rep.bound[lang] = rep.bound.get(lang, 0) + 1
         for bind in bindings:
+            check_body_mode(rep, lang, label, bind, route.get("request_body_mode"))
             compare_binding(
                 rep, lang, label, bind, sdk["types"], sdk.get("request_types", sdk["types"]),
                 expected_req, body_shapes,
                 expected_resp, route.get("streaming"),
             )
+
+
+def check_body_mode(rep: Report, lang: str, label: str, bind: dict, mode: str | None) -> None:
+    """Hold one client method to the route's `request_body_mode`.
+
+    A `refused` route answers 400 to any non-empty body, so a method that may
+    send one fails; a `required` route refuses a missing body, so a method that
+    never sends one fails. An `optional` body may be sent or omitted, and an
+    `ignored` one is discarded unread.
+    """
+    sends = bind.get("body")
+    if mode == "refused" and sends in (ALWAYS, MAYBE):
+        rep.finding(lang, "body", label, "request", f"{bind['method']} sends a body; the edge refuses one")
+    elif mode == "required" and sends == NEVER:
+        rep.finding(lang, "body", label, "request", f"{bind['method']} sends no body; the edge requires one")
+    elif mode in ("refused", "required") and sends is None:
+        rep.advisory.append(
+            f"{label:40} {lang:11} {bind['method']} does not call a transport helper "
+            f"the gate reads, so its body is not held to `{mode}`"
+        )
 
 
 def compare_binding(

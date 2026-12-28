@@ -196,6 +196,22 @@ describe("space and subject headers", () => {
     expect(sent[4]!.headers["x-brain-space"]).toBe("work-notes");
   });
 
+  it("routes that refuse a body are sent none", async () => {
+    const { client, sent } = recording({
+      space_id: "s",
+      existed: false,
+      memories_forgotten: 0,
+      deleted: false,
+    });
+    await client.deleteSpace();
+    await client.deleteLlmCredential();
+    expect(sent.map((s) => s.method)).toEqual(["DELETE", "DELETE"]);
+    for (const s of sent) {
+      expect(s.body, s.url).toBeUndefined();
+      expect(s.headers, s.url).not.toHaveProperty("content-type");
+    }
+  });
+
   it("maps the provider URL, optional key, and typed verify outcome", async () => {
     const { client, sent } = recording({
       provider: "openai",

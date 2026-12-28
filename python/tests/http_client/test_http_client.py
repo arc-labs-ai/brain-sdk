@@ -3619,6 +3619,20 @@ def test_a_redirect_off_http_is_refused_with_its_status(edge, call) -> None:
 # --- the JSON contract's value conventions ---------------------------------
 
 
+def test_routes_that_refuse_a_body_are_sent_none(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, {"space_id": "s", "existed": False, "memories_forgotten": 0}, {}),
+        (200, {"deleted": False}, {}),
+    ]
+    client.delete_space()
+    client.delete_llm_credential()
+    assert [r["method"] for r in rec.requests] == ["DELETE", "DELETE"]
+    for request in rec.requests:
+        assert request["raw"] == "", request["path"]
+        assert request["content_type"] is None, request["path"]
+
+
 def test_space_results_name_the_space_by_space_id(edge) -> None:
     client, rec = edge
     summary = {

@@ -14873,6 +14873,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "CapabilitiesDto"
   },
   {
@@ -14882,6 +14883,7 @@
    "plane": "data",
    "query": "ListEntitiesQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListEntitiesResponseDto"
   },
   {
@@ -14891,6 +14893,7 @@
    "plane": "data",
    "query": null,
    "request_body": "CreateEntityBody",
+   "request_body_mode": "required",
    "response": "CreateEntityResponseDto"
   },
   {
@@ -14900,6 +14903,7 @@
    "plane": "data",
    "query": null,
    "request_body": "ResolveEntityBody",
+   "request_body_mode": "required",
    "response": "ResolveEntityResponseDto"
   },
   {
@@ -14909,6 +14913,7 @@
    "plane": "data",
    "query": "TombstoneEntityQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "TombstoneEntityResponseDto"
   },
   {
@@ -14918,6 +14923,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "EntityDetailDto"
   },
   {
@@ -14927,6 +14933,7 @@
    "plane": "data",
    "query": null,
    "request_body": "UpdateEntityBody",
+   "request_body_mode": "required",
    "response": "EntityDetailDto"
   },
   {
@@ -14936,6 +14943,7 @@
    "plane": "data",
    "query": null,
    "request_body": "MergeEntityBody",
+   "request_body_mode": "required",
    "response": "MergeEntityResponseDto"
   },
   {
@@ -14945,6 +14953,7 @@
    "plane": "data",
    "query": "ListRelationsQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListRelationsResponseDto"
   },
   {
@@ -14954,6 +14963,7 @@
    "plane": "data",
    "query": null,
    "request_body": "RenameEntityBody",
+   "request_body_mode": "required",
    "response": "EntityDetailDto"
   },
   {
@@ -14963,6 +14973,7 @@
    "plane": "data",
    "query": null,
    "request_body": "TraverseBody",
+   "request_body_mode": "required",
    "response": "TraverseResponseDto"
   },
   {
@@ -14972,6 +14983,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "UnmergeEntityResponseDto"
   },
   {
@@ -14981,6 +14993,7 @@
    "plane": "data",
    "query": "ListEntityTypesQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListEntityTypesResponseDto"
   },
   {
@@ -14990,6 +15003,7 @@
    "plane": "data",
    "query": "ListExtractorsQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListExtractorsResponseDto"
   },
   {
@@ -14999,6 +15013,7 @@
    "plane": "data",
    "query": "GraphFetchQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "GraphPageDto"
   },
   {
@@ -15008,6 +15023,7 @@
    "plane": "data",
    "query": null,
    "request_body": "UnlinkBody",
+   "request_body_mode": "required",
    "response": "UnlinkResponseDto"
   },
   {
@@ -15017,6 +15033,7 @@
    "plane": "data",
    "query": null,
    "request_body": "LinkBody",
+   "request_body_mode": "required",
    "response": "LinkResponseDto"
   },
   {
@@ -15026,6 +15043,7 @@
    "plane": "credential",
    "query": null,
    "request_body": null,
+   "request_body_mode": "refused",
    "response": "DeleteLlmCredentialDto"
   },
   {
@@ -15035,6 +15053,7 @@
    "plane": "credential",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "LlmCredentialDto"
   },
   {
@@ -15044,6 +15063,7 @@
    "plane": "credential",
    "query": null,
    "request_body": "PutLlmCredentialRequest",
+   "request_body_mode": "required",
    "response": "PutLlmCredentialDto"
   },
   {
@@ -15053,6 +15073,7 @@
    "plane": "credential",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "LlmProviderDefaultsDto"
   },
   {
@@ -15062,6 +15083,7 @@
    "plane": "credential",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "LlmCredentialCheckDto"
   },
   {
@@ -15071,6 +15093,7 @@
    "plane": "data",
    "query": null,
    "request_body": "ForgetBody",
+   "request_body_mode": "required",
    "response": "ForgetResponseDto"
   },
   {
@@ -15080,6 +15103,7 @@
    "plane": "data",
    "query": "MemoryListQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryListPageDto"
   },
   {
@@ -15089,6 +15113,7 @@
    "plane": "data",
    "query": null,
    "request_body": "EncodeBody",
+   "request_body_mode": "required",
    "response": "EncodeResponseDto"
   },
   {
@@ -15098,6 +15123,7 @@
    "plane": "data",
    "query": null,
    "request_body": "MemoryFeedbackBody",
+   "request_body_mode": "required",
    "response": "MemoryFeedbackResponseDto"
   },
   {
@@ -15107,6 +15133,7 @@
    "plane": "data",
    "query": "MemorySpeakersQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemorySpeakersPageDto"
   },
   {
@@ -15116,6 +15143,7 @@
    "plane": "data",
    "query": null,
    "request_body": "EncodeVectorBody",
+   "request_body_mode": "required",
    "response": "EncodeResponseDto"
   },
   {
@@ -15125,6 +15153,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryDetailDto"
   },
   {
@@ -15134,6 +15163,7 @@
    "plane": "data",
    "query": "MemoryHistoryQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryHistoryPageDto"
   },
   {
@@ -15143,6 +15173,7 @@
    "plane": "data",
    "query": "MemoryInspectQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryInspectDto"
   },
   {
@@ -15152,6 +15183,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryReextractResponseDto"
   },
   {
@@ -15161,6 +15193,7 @@
    "plane": "data",
    "query": "MemoryRelatedQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryRelatedPageDto"
   },
   {
@@ -15170,6 +15203,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemoryRestoreResponseDto"
   },
   {
@@ -15179,6 +15213,7 @@
    "plane": "data",
    "query": "MemorySimilarQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "MemorySimilarPageDto"
   },
   {
@@ -15188,6 +15223,7 @@
    "plane": "data",
    "query": null,
    "request_body": "MemorySupersedeBody",
+   "request_body_mode": "required",
    "response": "MemorySupersedeResponseDto"
   },
   {
@@ -15197,6 +15233,7 @@
    "plane": "data",
    "query": null,
    "request_body": "PlanBody",
+   "request_body_mode": "required",
    "response": "PlanResponseDto"
   },
   {
@@ -15205,7 +15242,8 @@
    "path": "/v1/procedural/materialize",
    "plane": "data",
    "query": null,
-   "request_body": null,
+   "request_body": "MaterializeProceduralBody",
+   "request_body_mode": "optional",
    "response": "MaterializeProceduralResponseDto"
   },
   {
@@ -15215,6 +15253,7 @@
    "plane": "data",
    "query": null,
    "request_body": "QueryBody",
+   "request_body_mode": "required",
    "response": "QueryExplainResponseDto"
   },
   {
@@ -15224,6 +15263,7 @@
    "plane": "data",
    "query": null,
    "request_body": "QueryBody",
+   "request_body_mode": "required",
    "response": "QueryTraceResponseDto"
   },
   {
@@ -15233,6 +15273,7 @@
    "plane": "data",
    "query": null,
    "request_body": "ReasonBody",
+   "request_body_mode": "required",
    "response": "ReasonResponseDto"
   },
   {
@@ -15242,6 +15283,7 @@
    "plane": "data",
    "query": null,
    "request_body": "RecallBody",
+   "request_body_mode": "required",
    "response": "RecallResponseDto"
   },
   {
@@ -15251,6 +15293,7 @@
    "plane": "data",
    "query": null,
    "request_body": "CreateRelationBody",
+   "request_body_mode": "required",
    "response": "CreateRelationResponseDto"
   },
   {
@@ -15260,6 +15303,7 @@
    "plane": "data",
    "query": "TombstoneRelationQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "TombstoneRelationResponseDto"
   },
   {
@@ -15269,6 +15313,7 @@
    "plane": "data",
    "query": "GetRelationQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "RelationDetailDto"
   },
   {
@@ -15278,6 +15323,7 @@
    "plane": "data",
    "query": null,
    "request_body": "SupersedeRelationBody",
+   "request_body_mode": "required",
    "response": "SupersedeRelationResponseDto"
   },
   {
@@ -15287,6 +15333,7 @@
    "plane": "data",
    "query": "SchemaGetQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SchemaDto"
   },
   {
@@ -15296,6 +15343,7 @@
    "plane": "data",
    "query": null,
    "request_body": "SchemaUploadBody",
+   "request_body_mode": "required",
    "response": "SchemaUploadDto"
   },
   {
@@ -15305,6 +15353,7 @@
    "plane": "data",
    "query": null,
    "request_body": "SchemaReplaceBody",
+   "request_body_mode": "required",
    "response": "SchemaReplaceDto"
   },
   {
@@ -15314,6 +15363,7 @@
    "plane": "data",
    "query": null,
    "request_body": "SchemaValidateBody",
+   "request_body_mode": "required",
    "response": "SchemaValidateDto"
   },
   {
@@ -15323,6 +15373,7 @@
    "plane": "data",
    "query": "SchemaDropQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SchemaDropResponseDto"
   },
   {
@@ -15332,6 +15383,7 @@
    "plane": "data",
    "query": "ListSchemasQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListSchemasResponseDto"
   },
   {
@@ -15341,6 +15393,7 @@
    "plane": "data",
    "query": "ListSessionsQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListSessionsResponseDto"
   },
   {
@@ -15350,6 +15403,7 @@
    "plane": "data",
    "query": null,
    "request_body": "CreateSessionBody",
+   "request_body_mode": "required",
    "response": "SessionProvisionDto"
   },
   {
@@ -15359,6 +15413,7 @@
    "plane": "data",
    "query": "DeleteSessionQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SessionErasedDto"
   },
   {
@@ -15368,6 +15423,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SessionDetailDto"
   },
   {
@@ -15377,6 +15433,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "refused",
    "response": "SpaceErasedDto"
   },
   {
@@ -15386,6 +15443,7 @@
    "plane": "data",
    "query": "ListSpacesQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListSpacesResponseDto"
   },
   {
@@ -15394,7 +15452,8 @@
    "path": "/v1/spaces",
    "plane": "data",
    "query": null,
-   "request_body": null,
+   "request_body": "CreateSpaceBody",
+   "request_body_mode": "optional",
    "response": "SpaceProvisionDto"
   },
   {
@@ -15404,6 +15463,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SpaceStateDto"
   },
   {
@@ -15413,6 +15473,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SpaceStatusDto"
   },
   {
@@ -15422,6 +15483,7 @@
    "plane": "data",
    "query": "ListStatementsQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "ListStatementsResponseDto"
   },
   {
@@ -15431,6 +15493,7 @@
    "plane": "data",
    "query": null,
    "request_body": "CreateStatementBody",
+   "request_body_mode": "required",
    "response": "CreateStatementResponseDto"
   },
   {
@@ -15440,6 +15503,7 @@
    "plane": "data",
    "query": "StatementRetireQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "TombstoneStatementResponseDto"
   },
   {
@@ -15449,6 +15513,7 @@
    "plane": "data",
    "query": "GetStatementQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "StatementDetailDto"
   },
   {
@@ -15458,6 +15523,7 @@
    "plane": "data",
    "query": "StatementHistoryQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "StatementHistoryResponseDto"
   },
   {
@@ -15467,6 +15533,7 @@
    "plane": "data",
    "query": "StatementRetireQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "RetractStatementResponseDto"
   },
   {
@@ -15476,6 +15543,7 @@
    "plane": "data",
    "query": null,
    "request_body": "SupersedeStatementBody",
+   "request_body_mode": "required",
    "response": "SupersedeStatementResponseDto"
   },
   {
@@ -15485,6 +15553,7 @@
    "plane": "data",
    "query": "SubscribeQuery",
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "SubscriptionEventDto",
    "streaming": "sse"
   },
@@ -15495,6 +15564,7 @@
    "plane": "data",
    "query": null,
    "request_body": null,
+   "request_body_mode": "ignored",
    "response": "WhoamiDto"
   }
  ],

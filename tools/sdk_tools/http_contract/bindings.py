@@ -7,6 +7,7 @@ import re
 
 from sdk_tools.shared import camel_to_snake, rust_struct_bodies
 
+from .bodies import call_body, helper_positions, py_call_body
 from .routes import ROUTE_CALL, normalize
 
 
@@ -338,6 +339,7 @@ def py_types(text: str) -> dict[str, dict[str, str]]:
 # Client method signatures identify the request and response types for each route.
 def rust_bindings(client: str, declared: dict) -> dict:
     out: dict[tuple[str, str], list[dict]] = {}
+    helpers = helper_positions(client, "rust")
     for name, sig, body in _blocks(client, re.compile(r"\n    pub async fn (\w+)\(")):
         call = ROUTE_CALL.search(body)
         if not call:
@@ -348,13 +350,19 @@ def rust_bindings(client: str, declared: dict) -> dict:
         ]
         resp = re.search(r"->\s*Result<\s*(\w+)", sig)
         out.setdefault(key, []).append(
-            {"method": name, "req": req, "resp": resp.group(1) if resp else None}
+            {
+                "method": name,
+                "req": req,
+                "resp": resp.group(1) if resp else None,
+                "body": call_body(body, call.start(), helpers, "rust"),
+            }
         )
     return out
 
 
 def ts_bindings(client: str, declared: dict) -> dict:
     out: dict[tuple[str, str], list[dict]] = {}
+    helpers = helper_positions(client, "typescript")
     head = re.compile(r"\n  (?:async )?(\w+)(?:<[^>\n]*>)?\(")
     for name, sig, body in _blocks(client, head):
         call = ROUTE_CALL.search(body)
@@ -364,7 +372,12 @@ def ts_bindings(client: str, declared: dict) -> dict:
         req = [t for _, t in re.findall(r"(\w+)\??\s*:\s*(\w+)", sig) if t in declared]
         resp = re.search(r"Promise<\s*(\w+)", sig)
         out.setdefault(key, []).append(
-            {"method": name, "req": req, "resp": resp.group(1) if resp else None}
+            {
+                "method": name,
+                "req": req,
+                "resp": resp.group(1) if resp else None,
+                "body": call_body(body, call.start(), helpers, "typescript"),
+            }
         )
     return out
 
@@ -419,7 +432,7 @@ def py_bindings(client: str) -> dict:
                 keys |= sent_keys(helpers[node.func.attr], depth + 1)
         return keys
 
-    def route_of(fn: ast.FunctionDef) -> tuple[str, str] | None:
+    def route_of(fn: ast.FunctionDef) -> tuple[tuple[str, str], ast.Call] | None:
         # Read from the transport CALL, not from the function's source text:
         # several docstrings quote a `/v1/...` path in prose.
         for node in ast.walk(fn):
@@ -438,21 +451,23 @@ def py_bindings(client: str) -> dict:
             else:
                 continue
             if literal.startswith("/v1/"):
-                return meth.value.upper(), normalize(literal)
+                return (meth.value.upper(), normalize(literal)), node
         return None
 
     out: dict[tuple[str, str], list[dict]] = {}
     for fn in cls.body:
         if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_"):
             continue
-        key = route_of(fn)
-        if key is None:
+        found = route_of(fn)
+        if found is None:
             continue
+        key, call = found
         out.setdefault(key, []).append(
             {
                 "method": fn.name,
                 "sent": sent_keys(fn),
                 "resp": ast.unparse(fn.returns).strip() if fn.returns else None,
+                "body": py_call_body(call, helpers),
             }
         )
     return out

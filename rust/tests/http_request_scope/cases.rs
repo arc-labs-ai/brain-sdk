@@ -404,3 +404,21 @@ async fn http_envelope_receipt() {
     };
     tokio::join!(serve, call);
 }
+
+#[tokio::test]
+async fn routes_that_refuse_a_body_are_sent_none() {
+    let (client, requests) = logged(BrainHttpClient::new("brain_test", "http://127.0.0.1:1"));
+    let _ = client.delete_space().await;
+    let _ = client.delete_llm_credential().await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(request.method(), reqwest::Method::DELETE);
+        assert!(request.body().is_none(), "{}", request.url());
+        assert!(
+            header(request, "content-type").is_none(),
+            "{}",
+            request.url()
+        );
+    }
+}
