@@ -4418,14 +4418,27 @@ class AdmitReceipt:
         )
 
 
-DetectionFailure = Literal[
-    "deferred", "deadline", "provider", "unavailable", "invalid_output", "limit_exceeded"
+DetectionFailure = Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+#: ``declined``: the provider served the call but the model's reply holds no
+#: composition; the memory settles with no facts from that window.
+ComposeFailure = Literal[
+    "deferred",
+    "deadline",
+    "provider",
+    "unavailable",
+    "invalid_output",
+    "limit_exceeded",
+    "declined",
 ]
 AdmitFailure = Literal["deferred", "deadline", "stale_attempt", "owner_refused"]
 
 
 class ExtractionStageFailed(TypedDict):
     failed: DetectionFailure
+
+
+class ComposeStageFailed(TypedDict):
+    failed: ComposeFailure
 
 
 class AdmitStageFailed(TypedDict):
@@ -4445,7 +4458,7 @@ class AdmitStageCompleted(TypedDict):
 
 
 DetectReceiptView = Literal["not_run"] | ExtractionStageFailed | DetectStageCompleted
-ComposeReceiptView = Literal["not_run"] | ExtractionStageFailed | ComposeStageCompleted
+ComposeReceiptView = Literal["not_run"] | ComposeStageFailed | ComposeStageCompleted
 AdmitReceiptView = Literal["not_run"] | AdmitStageFailed | AdmitStageCompleted
 
 
@@ -4562,9 +4575,7 @@ class InspectAdmitStageCompleted(TypedDict):
 
 
 InspectDetectReceiptView = Literal["not_run"] | ExtractionStageFailed | InspectDetectStageCompleted
-InspectComposeReceiptView = (
-    Literal["not_run"] | ExtractionStageFailed | InspectComposeStageCompleted
-)
+InspectComposeReceiptView = Literal["not_run"] | ComposeStageFailed | InspectComposeStageCompleted
 InspectAdmitReceiptView = Literal["not_run"] | AdmitStageFailed | InspectAdmitStageCompleted
 
 

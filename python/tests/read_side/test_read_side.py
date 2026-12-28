@@ -201,7 +201,9 @@ def test_read_side_types_round_trip_terminal_bodies() -> None:
         "666163745f6173a4696e616d6573706163656f646565705f74786e5f6576656e7473"
         "657370616365666c6564676572677375626a656374666b6565706572656772616e740f"
     )
-    selector = ActAs("deep_txn_events", "ledger", grant=Permissions.STANDARD_SPACE, subject="keeper")
+    selector = ActAs(
+        "deep_txn_events", "ledger", grant=Permissions.STANDARD_SPACE, subject="keeper"
+    )
 
     for verb, request in (("commit", TxnCommitRequest), ("abort", TxnAbortRequest)):
         payload = (corpus / f"req_txn_{verb}.bin").read_bytes()
@@ -252,9 +254,7 @@ def test_read_side_types_round_trip() -> None:
         EntityResolveRequest,
     )
     _round_trip(
-        EntityResolveResponse(
-            ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
-        ),
+        EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16),
         EntityResolveResponse,
     )
     _round_trip(
@@ -478,9 +478,7 @@ def _serve_read_side(sock: socket.socket) -> None:
         Opcode.ENTITY_RESOLVE_RESP,
         f.stream_id,
         encode_payload(
-            EntityResolveResponse(
-                ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16
-            )
+            EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16)
         ),
     )
 

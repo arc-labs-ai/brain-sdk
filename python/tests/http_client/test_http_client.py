@@ -4550,8 +4550,8 @@ def test_http_inspected_question_carries_asked_and_how_each_referent_was_decided
         },
         {
             "span": {"start": 0, "end": 3},
-            "label": "pro_form",
-            "resolution": {"basis": "unresolved"},
+            "label": "described",
+            "resolution": {"basis": "generic"},
         },
         {"span": None, "label": "a_future_label", "resolution": {"basis": "a_future_basis"}},
         None,
@@ -4580,7 +4580,7 @@ def test_http_inspected_question_carries_asked_and_how_each_referent_was_decided
         FillerReference(Span(0, 1), "speaker", {"basis": "declared", "agent": "creator"}),
         FillerReference(None, "named", {"basis": "composer"}),
         FillerReference(Span(0, 3), "named", {"basis": "identity", "rule": "short_form"}),
-        FillerReference(Span(0, 3), "pro_form", {"basis": "unresolved"}),
+        FillerReference(Span(0, 3), "described", {"basis": "generic"}),
         FillerReference(None, "unknown", {"basis": "unknown"}),
         None,
     ]

@@ -57,3 +57,14 @@ answered-question lane (`hype`, generated-question bucket) added, encoded by
 the engine's own `brain-protocol` codec at the protocol pin above. Each SDK
 decodes the `hype` lane in all three row kinds and re-encodes the vector byte
 for byte.
+
+## Brain-encoded memory inspect bodies
+
+`brain-encoded/memory-inspect-assertion-evidence.cbor` and
+`brain-encoded/memory-inspect-compose-declined.cbor` are `MemoryInspectResponse`
+bodies that brain-protocol's own serde accepted and re-encoded at brain-db
+`b3c808b7`. The first carries cited assertion times on stored claims and
+relations, a claim with no stated validity, a `generic` reference, and compose
+refusals located at every fact field the engine names; the second carries a
+compose stage that failed `declined`. Each SDK decodes both and re-encodes them
+to the same CBOR value.

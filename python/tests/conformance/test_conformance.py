@@ -931,7 +931,7 @@ def test_compose_paths_follow_the_engine_field_grammar(path: str) -> None:
         "facts[0].circumstances[0].holder",
         "facts[0].predicate[0].text",
         "facts[0].holding\n",
-        "facts[０].holding",
+        "facts[０].holding",  # noqa: RUF001
     ],
 )
 def test_compose_paths_refuse_invalid_locations_in_inspect_receipts(path: str) -> None:
@@ -2092,11 +2092,11 @@ def test_checked_recall_sdk() -> None:
 
 def test_a_transient_provider_failure_reads_as_unavailable() -> None:
     payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
-    payload["assertion_inspect"]["receipt"]["detect"] = {"failed": "unavailable"}
+    payload["assertion_inspect"]["receipt"]["compose"] = {"failed": "unavailable"}
     inspected = decode_payload(t.MemoryInspectResponse, to_cbor(payload))
     assert inspected.assertion_inspect is not None
     assert inspected.assertion_inspect.receipt is not None
-    assert inspected.assertion_inspect.receipt.detect == {"failed": "unavailable"}
+    assert inspected.assertion_inspect.receipt.compose == {"failed": "unavailable"}
     assert decode_payload(t.MemoryInspectResponse, encode_payload(inspected)) == inspected
 
 

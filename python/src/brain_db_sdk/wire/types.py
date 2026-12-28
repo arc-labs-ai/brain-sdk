@@ -3052,13 +3052,29 @@ class _DetectCompletedStage(TypedDict):
     completed: _DetectCompleted
 
 
-class _ModelStageFailed(TypedDict):
-    failed: Literal[
-        "deferred", "deadline", "provider", "unavailable", "invalid_output", "limit_exceeded"
-    ]
+DetectFailure = Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+# ``declined``: the provider served the call but the model's reply holds no
+# composition; the memory settles with no facts from that window.
+ComposeFailure = Literal[
+    "deferred",
+    "deadline",
+    "provider",
+    "unavailable",
+    "invalid_output",
+    "limit_exceeded",
+    "declined",
+]
 
 
-DetectReceiptView = Literal["not_run"] | _ModelStageFailed | _DetectCompletedStage
+class _DetectStageFailed(TypedDict):
+    failed: DetectFailure
+
+
+class _ComposeStageFailed(TypedDict):
+    failed: ComposeFailure
+
+
+DetectReceiptView = Literal["not_run"] | _DetectStageFailed | _DetectCompletedStage
 
 
 class _ComposeRejected(TypedDict):
@@ -3109,7 +3125,7 @@ class _ComposeCompletedStage(TypedDict):
     completed: _ComposeCompleted
 
 
-ComposeReceiptView = Literal["not_run"] | _ModelStageFailed | _ComposeCompletedStage
+ComposeReceiptView = Literal["not_run"] | _ComposeStageFailed | _ComposeCompletedStage
 
 
 class _Admitted(TypedDict):
@@ -3273,14 +3289,8 @@ def _decode_finding_id(value: object) -> int:
     return _wire_uint(value, "finding id", 32)
 
 
-_MODEL_STAGE_FAILURES = (
-    "deferred",
-    "deadline",
-    "provider",
-    "unavailable",
-    "invalid_output",
-    "limit_exceeded",
-)
+_DETECT_STAGE_FAILURES: tuple[str, ...] = get_args(DetectFailure)
+_COMPOSE_STAGE_FAILURES: tuple[str, ...] = get_args(ComposeFailure)
 _ADMIT_STAGE_FAILURES = ("deferred", "deadline", "stale_attempt", "owner_refused")
 
 
@@ -3323,14 +3333,14 @@ class DerivationReceiptView:
             cast(
                 "DetectReceiptView",
                 _decode_receipt_stage(
-                    m["detect"], _MODEL_STAGE_FAILURES, findings=_decode_detected_span
+                    m["detect"], _DETECT_STAGE_FAILURES, findings=_decode_detected_span
                 ),
             ),
             cast(
                 "ComposeReceiptView",
                 _decode_receipt_stage(
                     m["compose"],
-                    _MODEL_STAGE_FAILURES,
+                    _COMPOSE_STAGE_FAILURES,
                     used=_decode_finding_id,
                     unused=_decode_finding_id,
                     outcomes=_decode_compose_row,
@@ -3479,8 +3489,8 @@ class _InspectAdmitStage(TypedDict):
     completed: _InspectAdmitCompleted
 
 
-InspectDetectReceipt = Literal["not_run"] | _ModelStageFailed | _InspectDetectStage
-InspectComposeReceipt = Literal["not_run"] | _ModelStageFailed | _InspectComposeStage
+InspectDetectReceipt = Literal["not_run"] | _DetectStageFailed | _InspectDetectStage
+InspectComposeReceipt = Literal["not_run"] | _ComposeStageFailed | _InspectComposeStage
 InspectAdmitReceipt = Literal["not_run"] | _AdmitFailedStage | _InspectAdmitStage
 
 
@@ -3509,7 +3519,7 @@ class InspectReceiptView:
                 "InspectDetectReceipt",
                 _decode_receipt_stage(
                     m["detect"],
-                    _MODEL_STAGE_FAILURES,
+                    _DETECT_STAGE_FAILURES,
                     page_decoder=_decode_inspect_page,
                     findings=_decode_detected_span,
                 ),
@@ -3518,7 +3528,7 @@ class InspectReceiptView:
                 "InspectComposeReceipt",
                 _decode_receipt_stage(
                     m["compose"],
-                    _MODEL_STAGE_FAILURES,
+                    _COMPOSE_STAGE_FAILURES,
                     page_decoder=_decode_inspect_page,
                     used=_decode_finding_id,
                     unused=_decode_finding_id,
