@@ -183,6 +183,7 @@ fn sample_claim(tag: u8) -> brain_db_sdk::wire::types::HitClaim {
         modality: Modality::Actual,
         kind: ClaimKindWire::Event,
         event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        assertion_times: None,
         currency: ClaimCurrencyWire::Current,
         sources: ClaimSources::new(
             1,

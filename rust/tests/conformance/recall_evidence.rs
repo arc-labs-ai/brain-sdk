@@ -182,6 +182,7 @@ fn every_claim_value_and_relation_class_round_trips() {
         modality: Modality::Possible,
         kind: ClaimKindWire::Event,
         event_at_unix_nanos: None,
+        assertion_times: None,
         currency: ClaimCurrencyWire::Superseded,
         sources: ClaimSources::new(1, Capped::new(vec![source]).unwrap()).unwrap(),
     };
@@ -413,5 +414,109 @@ fn a_hit_without_its_exchange_is_refused() {
     assert!(
         error.contains("missing field") && error.contains("exchange"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_hit_claim_carries_the_cited_times_of_its_supporting_assertions() {
+    let assertion_id = |ordinal: i64| {
+        Value::Map(vec![
+            (text("memory_id"), Value::Integer((1_i64 << 16).into())),
+            (text("generation"), Value::Integer(2.into())),
+            (text("ordinal"), Value::Integer(ordinal.into())),
+        ])
+    };
+    let span = |start: i64, end: i64| {
+        Value::Map(vec![
+            (text("start"), Value::Integer(start.into())),
+            (text("end"), Value::Integer(end.into())),
+        ])
+    };
+    let stated = Value::Map(vec![(
+        text("stated"),
+        Value::Map(vec![
+            (text("axis"), text("occurred")),
+            (
+                text("bounds"),
+                Value::Map(vec![
+                    (
+                        text("start"),
+                        Value::Map(vec![(
+                            text("known"),
+                            Value::Map(vec![(text("Instant"), Value::Integer(10.into()))]),
+                        )]),
+                    ),
+                    (text("end"), text("open")),
+                ]),
+            ),
+            (text("precision"), text("Day")),
+            (text("approximate"), Value::Bool(false)),
+            (
+                text("anchor"),
+                Value::Map(vec![(
+                    text("assertion"),
+                    Value::Map(vec![
+                        (text("ordinal"), Value::Integer(0.into())),
+                        (text("relation"), text("after")),
+                    ]),
+                )]),
+            ),
+        ]),
+    )]);
+    let unknown = Value::Map(vec![(
+        text("unknown"),
+        Value::Map(vec![(text("axis"), text("valid"))]),
+    )]);
+    let cited = |ordinal: i64, time: Value| {
+        Value::Map(vec![
+            (text("assertion_id"), assertion_id(ordinal)),
+            (text("citation"), span(0, 12)),
+            (text("time"), time),
+            (text("recorded_at_unix_nanos"), Value::Integer(99.into())),
+        ])
+    };
+    let mut frame = recall_frame();
+    let hit = hit_mut(&mut frame);
+    let claim = &mut cbor_field_mut(hit, "claims").as_array_mut().unwrap()[0];
+    claim.as_map_mut().unwrap().push((
+        text("assertion_times"),
+        Value::Array(vec![cited(1, stated), cited(2, unknown)]),
+    ));
+    let decoded = decodes(&frame);
+    let times = decoded.memories[0].claims[0]
+        .assertion_times
+        .as_ref()
+        .expect("the claim's assertion times decode");
+    assert_eq!(times.len(), 2);
+    assert_eq!(times[0].assertion_id.ordinal, 1);
+    assert_eq!(times[0].citation, Span { start: 0, end: 12 });
+    assert_eq!(times[0].recorded_at_unix_nanos, 99);
+    assert_eq!(
+        times[0].time,
+        ProjectedAssertionTime::Stated {
+            axis: AssertionTimeAxis::Occurred,
+            bounds: AssertionTimeBounds {
+                start: AssertionTimeBound::Known(TimePoint::Instant(10)),
+                end: AssertionTimeBound::Open,
+            },
+            precision: TimePrecision::Day,
+            approximate: false,
+            anchor: AssertionTimeAnchor::Assertion {
+                ordinal: 0,
+                relation: AnchorRelation::After,
+            },
+        }
+    );
+    assert_eq!(
+        times[1].time,
+        ProjectedAssertionTime::Unknown {
+            axis: AssertionTimeAxis::Valid
+        }
+    );
+    let back: Value = from_cbor_bytes(&to_cbor_bytes(&decoded)).unwrap();
+    let back_claim = hit_claim(&back);
+    assert_eq!(
+        cbor_field(&back_claim, "assertion_times"),
+        cbor_field(&hit_claim(&frame), "assertion_times")
     );
 }

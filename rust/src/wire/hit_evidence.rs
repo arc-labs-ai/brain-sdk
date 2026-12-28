@@ -13,6 +13,9 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::types::{Modality, Polarity, StatedTime, WireMemoryId, WireUuid};
+use crate::assertion_values::{
+    AnchorRelation, AssertionId, AssertionTimeBound, Span, TimePoint, TimePrecision,
+};
 
 /// Most claims one recalled memory carries.
 pub const MAX_HIT_CLAIMS: usize = 6;
@@ -168,8 +171,68 @@ pub struct HitClaim {
     pub kind: ClaimKindWire,
     /// Absolute event time when the claim states one.
     pub event_at_unix_nanos: Option<u64>,
+    /// Time and precision of the source assertions that support this claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_times: Option<Capped<CitedAssertionTime, MAX_LISTED_CLAIM_SOURCES>>,
     pub currency: ClaimCurrencyWire,
     pub sources: ClaimSources,
+}
+
+/// The interval one supporting assertion states, and where its source cites it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CitedAssertionTime {
+    pub assertion_id: AssertionId,
+    /// The half-open byte range of the assertion in its source text.
+    pub citation: Span,
+    pub time: ProjectedAssertionTime,
+    pub recorded_at_unix_nanos: u64,
+}
+
+/// An assertion's time on one clock: unknown, or a stated interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProjectedAssertionTime {
+    Unknown {
+        axis: AssertionTimeAxis,
+    },
+    Stated {
+        axis: AssertionTimeAxis,
+        bounds: AssertionTimeBounds,
+        precision: TimePrecision,
+        approximate: bool,
+        anchor: AssertionTimeAnchor,
+    },
+}
+
+/// The clock a projected interval applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionTimeAxis {
+    Occurred,
+    Valid,
+    Recorded,
+}
+
+/// The inclusive lower and exclusive upper bounds of a projected interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssertionTimeBounds {
+    pub start: AssertionTimeBound,
+    pub end: AssertionTimeBound,
+}
+
+/// What positions a projected interval on its clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AssertionTimeAnchor {
+    Absolute,
+    SourceCreated(Option<TimePoint>),
+    SourceRecorded(Option<TimePoint>),
+    Assertion {
+        ordinal: u32,
+        relation: AnchorRelation,
+    },
 }
 
 /// The relation a claim states.
