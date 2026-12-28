@@ -7,27 +7,29 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from ..shared import load_manifest
 from .process import capture, diagnose, pipeline
 from .provenance import CheckoutAbsent, CheckoutInspectionFailure, CheckoutLaunchFailure, inspect_checkout
+from .wire_projection import tuple_member, type_parts
 
 _PROTOCOL_SOURCE = "crates/brain-protocol/src"
 _CORE_SOURCE = "crates/brain-core/src"
-_CORE_FILES = (
-    "time/mod.rs", "nodes/source_context.rs", "nodes/relation.rs", "nodes/assertion.rs",
-    "nodes/assertion_derivation/field_path.rs",
-)
-_ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, *(f"{_CORE_SOURCE}/{path}" for path in _CORE_FILES))
-_CORE_STRUCTS = (
-    "CivilDateTime", "FactFieldPath", "OpenRelationLabel", "RelationRole", "SourceIdentity", "Span",
-    "ZoneOffset",
-)
-_CORE_ENUMS = ("GenericRelationSlot", "Modality", "Polarity", "TimePoint", "TimePrecision")
-
+_ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, _CORE_SOURCE)
+# Distinguish same-named core types after the manifest renderer drops Rust paths.
+_CORE_OWNERS = {
+    "Modality": "nodes/assertion.rs",
+    "Polarity": "nodes/assertion.rs",
+}
+_DIRECT_CORE_TYPES = {"Modality", "Polarity"}
+# StatedTime's manual string codec is projected by wire_projection.py:185.
+_MANUAL_WIRE_TYPES = {"StatedTime"}
+_TIMING_SOURCE = "derivation_timing.rs"
+_TIMING_TYPES = {"Stage": "DerivationTimingStage", "Outcome": "DerivationTimingOutcome"}
+_CORE_DECLARATION = re.compile(r"^\s*pub\s+(?:struct|enum)\s+(\w+)", re.MULTILINE)
 
 
 def engine_checkout(root: Path, argument: str) -> str:
@@ -76,24 +78,77 @@ def _replace(path: Path, content: bytes) -> None:
             pending.unlink(missing_ok=True)
 
 
+def _field_types(fields: list[dict]) -> Iterator[str]:
+    for field in fields:
+        if not {"skip", "with", "serialize_with"} & field["serde"].keys():
+            yield field["type"]
+
+
+def _referenced_types(declarations: dict) -> set[str]:
+    types = []
+    for entry in declarations["structs"].values():
+        types.extend(_field_types(entry["fields"]))
+        if "newtype" in entry:
+            types.append(entry["newtype"])
+    for name, entry in declarations["enums"].items():
+        for variant in entry["variants"]:
+            if variant.get("serde", {}).get("skip"):
+                continue
+            types.extend(_field_types(variant.get("struct", [])))
+            if "payload" in variant:
+                for member in type_parts(variant["payload"]):
+                    ty, codec = tuple_member(member)
+                    # ExtractorField uses serde_json::Value (brain-protocol/src/schema/ast.rs:549,551).
+                    if not codec and (name, ty) != ("ExtractorField", "Value"):
+                        types.append(ty)
+    return set(re.findall(r"\b[A-Za-z_]\w*\b", " ".join(types)))
+
+
 def generate_committed_manifest(root: Path, archive: Path, generate: Callable) -> tuple[int, bytes]:
     primary = generate(root, archive / _PROTOCOL_SOURCE)
     if primary.returncode:
         return primary.returncode, b""
-    core = archive / _CORE_SOURCE
-    auxiliary = generate(
-        root, *(core / path for path in _CORE_FILES), select=_CORE_STRUCTS + _CORE_ENUMS,
-    )
-    if auxiliary.returncode:
-        return auxiliary.returncode, b""
     manifest = json.loads(primary.stdout)
-    supplementary = json.loads(auxiliary.stdout)
-    manifest["unparsed"].extend(supplementary["unparsed"])
-    for kind, expected in (("structs", _CORE_STRUCTS), ("enums", _CORE_ENUMS)):
-        actual = supplementary[kind]
-        if set(actual) != set(expected) or actual.keys() & manifest[kind].keys():
-            raise ValueError(f"unexpected core {kind} from the producer: {sorted(actual)}")
-        manifest[kind].update(actual)
+    core = archive / _CORE_SOURCE
+    owners: dict[str, set[Path]] = {}
+    # InspectDerivationStage uses core timing enums (brain-protocol/src/ops/memory/multihop_trace.rs:453–455).
+    if timing := manifest["structs"].get("InspectDerivationStage"):
+        for field in timing["fields"]:
+            field["type"] = _TIMING_TYPES.get(field["type"], field["type"])
+
+    for path in sorted(core.rglob("*.rs")):
+        for name in _CORE_DECLARATION.findall(path.read_text()):
+            if name in _CORE_OWNERS and path != core / _CORE_OWNERS[name]:
+                continue
+            public_name = _TIMING_TYPES.get(name, name) if path == core / _TIMING_SOURCE else name
+            owners.setdefault(public_name, set()).add(path)
+
+    declarations = manifest["structs"] | manifest["enums"]
+    remotes = {entry["serde"]["remote"] for entry in declarations.values() if "remote" in entry["serde"]}
+    seen = declarations.keys() | (remotes - _DIRECT_CORE_TYPES) | _MANUAL_WIRE_TYPES
+    batch = manifest
+    timing_source_names = {alias: name for name, alias in _TIMING_TYPES.items()}
+    while names := sorted((_referenced_types(batch) & owners.keys()) - seen):
+        paths = set()
+        selection = {timing_source_names.get(name, name): name for name in names}
+        for name in names:
+            if len(owners[name]) != 1:
+                raise ValueError(f"ambiguous core declaration: {name}")
+            paths.update(owners[name])
+        auxiliary = generate(root, *sorted(paths), select=tuple(selection))
+        if auxiliary.returncode:
+            return auxiliary.returncode, b""
+        projected = json.loads(auxiliary.stdout)
+        manifest["unparsed"].extend(projected["unparsed"])
+        batch = {
+            kind: {selection[name]: entry for name, entry in projected[kind].items() if name in selection}
+            for kind in ("structs", "enums")
+        }
+        if missing := set(names) - batch["structs"].keys() - batch["enums"].keys():
+            manifest["unparsed"].extend(f"missing core declaration: {name}" for name in sorted(missing))
+        for kind, entries in batch.items():
+            manifest[kind].update(entries)
+        seen.update(names)
 
     return 0, (json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
 
@@ -123,11 +178,11 @@ def refresh(
 
     git = ["git", "-C", repo]
 
-    dirty = _git_text(root, git, "status", "--porcelain", "--", _PROTOCOL_SOURCE)
+    dirty = _git_text(root, git, "status", "--porcelain", "--", *_ARCHIVE_SOURCES)
     if isinstance(dirty, int):
         return dirty
     if dirty:
-        return _refuse(f"{_PROTOCOL_SOURCE} has uncommitted changes in '{repo}':\n\n"
+        return _refuse(f"Protocol manifest sources have uncommitted changes in '{repo}':\n\n"
                        f"{dirty}\n\n"
                        "The manifest is a claim about what the server SHIPS. Commit the protocol\n"
                        "change first, then refresh — that ordering is the point, not a formality.")
@@ -164,6 +219,8 @@ def refresh(
     except (LookupError, TypeError, ValueError, RecursionError) as error:
         return diagnose("protocol refresh: generated manifest", error)
     if unparsed:
+        for diagnostic in new["unparsed"]:
+            print(diagnostic, file=sys.stderr)
         return _refuse(f"the generated manifest has {unparsed} unparsed declarations.\n"
                        "Fix tools/protocol-manifest to read them before vendoring — a manifest that\n"
                        "skipped part of the protocol is not a gate.")

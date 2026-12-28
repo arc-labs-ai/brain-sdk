@@ -347,8 +347,9 @@ pub enum ReferenceResolutionView {
     /// An identity rule bound the words to an entity the composer named
     /// otherwise.
     Identity { rule: IdentityRuleView },
-    /// No referent is bound; the filler is the cited words.
-    Unresolved,
+    /// No individual is meant. The cited words refer to a kind or make a
+    /// generic mention.
+    Generic,
 }
 
 /// The rule that bound a filler's words to an entity named otherwise.

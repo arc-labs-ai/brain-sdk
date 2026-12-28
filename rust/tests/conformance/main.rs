@@ -2163,6 +2163,18 @@ fn an_inspected_filler_carries_its_reference_and_asked_is_a_modality() {
     assert_eq!(serde_json::to_value(Modality::Asked).unwrap(), "asked");
 }
 
+#[test]
+fn generic_reference_resolution_uses_the_generic_wire_tag() {
+    let wire = serde_json::json!({"basis": "generic"});
+    let resolution: ReferenceResolutionView = from_cbor_bytes(&to_cbor_bytes(&wire)).unwrap();
+    assert_eq!(resolution, ReferenceResolutionView::Generic);
+    let encoded: serde_json::Value = from_cbor_bytes(&to_cbor_bytes(&resolution)).unwrap();
+    assert_eq!(encoded, wire);
+
+    let old_wire = serde_json::json!({"basis": "unresolved"});
+    assert!(from_cbor_bytes::<ReferenceResolutionView>(&to_cbor_bytes(&old_wire)).is_err());
+}
+
 /// An unordered conflict over the premise is state four, and the hits that
 /// hold it carry the contested flag, the bit beside stale.
 #[test]

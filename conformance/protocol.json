@@ -372,6 +372,59 @@
     }
    ]
   },
+  "AssertionTimeAnchor": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Absolute"
+    },
+    {
+     "name": "SourceCreated",
+     "payload": "Option<TimePoint>"
+    },
+    {
+     "name": "SourceRecorded",
+     "payload": "Option<TimePoint>"
+    },
+    {
+     "name": "Assertion",
+     "struct": [
+      {
+       "name": "ordinal",
+       "serde": {},
+       "type": "u32"
+      },
+      {
+       "name": "relation",
+       "serde": {},
+       "type": "AnchorRelation"
+      }
+     ]
+    }
+   ]
+  },
+  "AssertionTimeAxis": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Occurred"
+    },
+    {
+     "name": "Valid"
+    },
+    {
+     "name": "Recorded"
+    }
+   ]
+  },
   "AssertionTimeBoundCodec": {
    "encoding": "tagged",
    "repr": null,
@@ -1315,6 +1368,90 @@
     },
     {
      "name": "Source"
+    }
+   ]
+  },
+  "DerivationTimingOutcome": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Skipped"
+    },
+    {
+     "name": "Success"
+    },
+    {
+     "name": "Cancelled"
+    },
+    {
+     "name": "Deferred"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Failed"
+    }
+   ]
+  },
+  "DerivationTimingStage": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "QueueWait"
+    },
+    {
+     "name": "Segment"
+    },
+    {
+     "name": "Detect"
+    },
+    {
+     "name": "HintWait"
+    },
+    {
+     "name": "Compose"
+    },
+    {
+     "name": "ComposeFirstByte"
+    },
+    {
+     "name": "LocateValidate"
+    },
+    {
+     "name": "SafetyNet"
+    },
+    {
+     "name": "Ground"
+    },
+    {
+     "name": "OrderedCommitWait"
+    },
+    {
+     "name": "AdmitCommit"
+    },
+    {
+     "name": "EntityResolution"
+    },
+    {
+     "name": "StatementIndexing"
+    },
+    {
+     "name": "LexicalPublication"
+    },
+    {
+     "name": "Consolidation"
+    },
+    {
+     "name": "EndToEnd"
     }
    ]
   },
@@ -5942,6 +6079,55 @@
     }
    ]
   },
+  "ProjectedAssertionTime": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unknown",
+     "struct": [
+      {
+       "name": "axis",
+       "serde": {},
+       "type": "AssertionTimeAxis"
+      }
+     ]
+    },
+    {
+     "name": "Stated",
+     "struct": [
+      {
+       "name": "axis",
+       "serde": {},
+       "type": "AssertionTimeAxis"
+      },
+      {
+       "name": "bounds",
+       "serde": {},
+       "type": "AssertionTimeBounds"
+      },
+      {
+       "name": "precision",
+       "serde": {},
+       "type": "TimePrecision"
+      },
+      {
+       "name": "approximate",
+       "serde": {},
+       "type": "bool"
+      },
+      {
+       "name": "anchor",
+       "serde": {},
+       "type": "AssertionTimeAnchor"
+      }
+     ]
+    }
+   ]
+  },
   "PropertyCardinalityWire": {
    "encoding": "tagged",
    "repr": null,
@@ -9708,6 +9894,23 @@
    ],
    "serde": {}
   },
+  "AssertionTimeBounds": {
+   "fields": [
+    {
+     "name": "start",
+     "serde": {},
+     "type": "AssertionTimeBound"
+    },
+    {
+     "name": "end",
+     "serde": {},
+     "type": "AssertionTimeBound"
+    }
+   ],
+   "serde": {
+    "try_from": "TimeBoundsFields"
+   }
+  },
   "AssertionTimeExplanationView": {
    "fields": [
     {
@@ -13461,12 +13664,12 @@
     {
      "name": "stage",
      "serde": {},
-     "type": "Stage"
+     "type": "DerivationTimingStage"
     },
     {
      "name": "outcome",
      "serde": {},
-     "type": "Outcome"
+     "type": "DerivationTimingOutcome"
     },
     {
      "name": "elapsed_ns",

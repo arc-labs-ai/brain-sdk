@@ -115,13 +115,15 @@ def rust_declarations(root: Path) -> tuple[int, dict]:
     combined["aliases"] = aliases
     # Aliases the server declares under the same name: the Rust comparison
     # matches them by name, and the bindings see the type they stand for.
-    evidence_source = RUST_WIRE / "hit_evidence.rs"
-    try:
-        combined["binding_aliases"] = dict(re.findall(
-            r"^pub type (\w+)\s*=\s*([^;\n]+);", (root / evidence_source).read_text(), re.MULTILINE,
-        ))
-    except (OSError, UnicodeError) as error:
-        return diagnose(f"protocol: {evidence_source}", error), {}
+    binding_aliases = {}
+    for source in (RUST_WIRE / "hit_evidence.rs", RUST_WIRE / "checked_answer.rs"):
+        try:
+            binding_aliases.update(re.findall(
+                r"^pub type (\w+)\s*=\s*([^;\n]+);", (root / source).read_text(), re.MULTILINE,
+            ))
+        except (OSError, UnicodeError) as error:
+            return diagnose(f"protocol: {source}", error), {}
+    combined["binding_aliases"] = binding_aliases
     return 0, combined
 
 

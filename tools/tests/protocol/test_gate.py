@@ -9,6 +9,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from sdk_tools.protocol.gate import generate
+from sdk_tools.protocol.refresh import generate_committed_manifest
+
 from .support import SDK, cargo_target_dir
 
 
@@ -49,6 +52,48 @@ def _run_gate(staged, *args, path=None, engine=None):
 
 
 class ProtocolGateTests(unittest.TestCase):
+    def test_gate_classifies_aliased_capped_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory)
+            _stage_gate(staged)
+            for relative in ("rust/src/wire", "python/src/brain_db_sdk/wire", "typescript/src/wire"):
+                shutil.copytree(SDK / relative, staged / relative)
+            result = _run_gate(staged)
+
+        output = result.stdout + result.stderr
+        self.assertNotIn("CheckedRow.sources: SHAPE", output)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(result.stdout.count("discrepancies: 0"), 3, output)
+
+    def test_manifest_includes_referenced_core_declarations_recursively(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory)
+            protocol = archive / "crates/brain-protocol/src"
+            core = archive / "crates/brain-core/src"
+            protocol.mkdir(parents=True)
+            core.mkdir(parents=True)
+            (protocol / "lib.rs").write_text(
+                "pub struct Response { pub value: Option<brain_core::External> }",
+                encoding="utf-8",
+            )
+            (core / "lib.rs").write_text(
+                "pub struct External { pub inner: Inner }\n"
+                "pub struct Unrelated { pub count: usize }\n",
+                encoding="utf-8",
+            )
+            (core / "inner.rs").write_text(
+                "pub enum Inner { Linked(Box<External>), Empty }", encoding="utf-8",
+            )
+            status, generated = generate_committed_manifest(SDK, archive, generate)
+
+        self.assertEqual(status, 0)
+        manifest = json.loads(generated)
+        self.assertEqual(manifest["unparsed"], [])
+        self.assertEqual(set(manifest["structs"]), {"Response", "External"})
+        self.assertEqual(set(manifest["enums"]), {"Inner"})
+        self.assertEqual(manifest["structs"]["External"]["fields"][0]["type"], "Inner")
+        self.assertEqual(manifest["enums"]["Inner"]["variants"][0]["payload"], "Box<External>")
+
     def test_gate_rejects_malformed_nested_serde(self):
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory)
