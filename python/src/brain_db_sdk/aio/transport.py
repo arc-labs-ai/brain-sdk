@@ -1,4 +1,4 @@
-"""Asynchronous frame transport: read and write whole BRN0 frames over an
+"""Asynchronous frame transport: read and write whole BRNF frames over an
 ``asyncio`` stream pair.
 
 The asyncio twin of :mod:`brain_db_sdk.transport`, and deliberately the same

@@ -27,7 +27,7 @@ use std::time::Duration;
 // guarded. A list is a decision, and removing a line from it is a reviewable
 // act.
 use brain_db_sdk::{
-    derive_space_id, new_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
+    derive_space_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
     BrainHttpClient, BrainHttpError, ClientConfig, ConnectionInfo, EncodeBuilder, ForgetBuilder,
     HandshakeOutcome, HttpRetryPolicy, MuxConnection, Pool, RecallAnswer, RecallBuilder,
     RetryPolicy, Subscription, DEFAULT_DERIVED_WRITE_TIMEOUT,
@@ -56,7 +56,7 @@ fn the_root_surface_is_nameable() {
     takes_type::<BrainHttpError>();
     takes_type::<HttpRetryPolicy>();
 
-    let _: fn() -> [u8; 16] = new_id;
+    let _: fn() -> brain_db_sdk::CallOptions = brain_db_sdk::CallOptions::for_retry;
     let _: Duration = DEFAULT_DERIVED_WRITE_TIMEOUT;
     let _ = derive_space_id;
     let _: brain_db_sdk::Result<()> = Ok(());
@@ -87,12 +87,13 @@ async fn it_retries_through_the_exported_combinator() {
     // Proves the binding is wired, not merely present: a re-export pointing
     // at the wrong module would still compile and still be callable.
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let out: String = with_retry(&policy, || async {
+    let out: String = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         if calls.get() < 3 {
             // A socket-level failure, which the shared retry contract in
@@ -113,12 +114,13 @@ async fn it_retries_through_the_exported_combinator() {
 #[tokio::test]
 async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let err = with_retry(&policy, || async {
+    let err = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         Err::<(), _>(BrainError::Protocol("a bug, not a blip".into()))
     })
@@ -131,13 +133,109 @@ async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
 #[tokio::test]
 async fn the_default_retry_entry_point_is_wired_too() {
     let calls = std::cell::Cell::new(0u32);
-    let out: u8 = with_default_retry(|| async {
+    let out: u8 = with_default_retry(|_| async {
         calls.set(calls.get() + 1);
         Ok(7u8)
     })
     .await
     .expect("one clean attempt");
     assert_eq!((out, calls.get()), (7, 1));
+}
+
+/// `source` with every comment, string or char literal's text and
+/// `#[cfg(test)]` item removed, so the item scan reads only the code a
+/// consumer compiles against. Newlines outside literals are kept, so a
+/// declaration still starts its own line.
+fn compiled_items(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut code = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &source[i..];
+        if rest.starts_with("//") {
+            i += rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with("/*") {
+            i += rest.find("*/").map_or(rest.len(), |end| end + 2);
+        } else if let Some(skip) = raw_string_len(rest, code.chars().next_back()) {
+            code.push_str("\"\"");
+            i += skip;
+        } else if bytes[i] == b'"' {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            code.push_str("\"\"");
+            i = end + 1;
+        } else if bytes[i] == b'\'' && bytes.get(i + 1) == Some(&b'\\') {
+            i += 2 + rest[2..].find('\'').map_or(rest.len() - 2, |end| end + 1);
+            code.push_str("' '");
+        } else if bytes[i] == b'\'' && rest.chars().nth(2) == Some('\'') {
+            i += rest
+                .char_indices()
+                .nth(3)
+                .map_or(rest.len(), |(end, _)| end);
+            code.push_str("' '");
+        } else {
+            let ch = rest.chars().next().unwrap_or_default();
+            code.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    while let Some(start) = code.find("#[cfg(test)]") {
+        let open = code[start..].find('{').map_or(code.len(), |at| start + at);
+        let mut depth = 0usize;
+        let mut end = code.len();
+        for (at, ch) in code[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + at + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        code.replace_range(start..end, "");
+    }
+    code
+}
+
+/// The byte length of the raw string literal (`r"…"`, `r#"…"#`, `br"…"`)
+/// `rest` starts with, when it starts one that no identifier precedes.
+fn raw_string_len(rest: &str, before: Option<char>) -> Option<usize> {
+    if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+        return None;
+    }
+    let body = rest.strip_prefix('b').unwrap_or(rest).strip_prefix('r')?;
+    let hashes = body.len() - body.trim_start_matches('#').len();
+    let opening = body[hashes..].strip_prefix('"')?;
+    let closing = format!("\"{}", "#".repeat(hashes));
+    let end = opening.find(&closing)?;
+    Some(rest.len() - opening.len() + end + closing.len())
+}
+
+#[test]
+fn compiled_items_ignore_literals_comments_and_test_modules() {
+    let source = concat!(
+        "pub struct Kept;\n",
+        "// pub struct Commented;\n",
+        "const S: &str = \"pub use crate::wire::types::{Quoted};\\\"{\";\n",
+        "const R: &str = r#\"\npub struct Raw {\"#;\n",
+        "const C: char = '{';\n",
+        "fn f<'a>(x: &'a str) -> &'a str { x }\n",
+        "#[cfg(test)]\nmod tests {\n    pub struct InTest { a: u8 }\n}\n",
+        "pub enum After {}\n",
+    );
+    let code = compiled_items(source);
+    let items: Vec<&str> = code
+        .lines()
+        .filter(|line| line.starts_with("pub "))
+        .collect();
+    assert_eq!(items, ["pub struct Kept;", "pub enum After {}"]);
+    assert!(!code.contains("Quoted") && !code.contains("Raw") && !code.contains("InTest"));
 }
 
 /// Every contract type the HTTP tier defines is reachable from
@@ -157,14 +255,33 @@ async fn the_default_retry_entry_point_is_wired_too() {
 /// fails this rather than a consumer's build.
 #[test]
 fn the_http_module_re_exports_every_type_it_defines() {
-    const TYPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/types.rs"));
-    const MOD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/mod.rs"));
+    fn re_exports<'a>(source: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+        source
+            .split(prefix)
+            .skip(1)
+            .filter_map(|rest| rest.split_once("};").map(|(names, _)| names))
+            .flat_map(|names| names.split(',').map(str::trim))
+            .map(|name| name.rsplit(" as ").next().unwrap_or(name))
+            .filter(|name| !name.is_empty())
+    }
 
-    let defined: Vec<&str> = TYPES
+    let types = compiled_items(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/http/types.rs"
+    )));
+    let module = compiled_items(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/http/mod.rs"
+    )));
+    let (types, module) = (types.as_str(), module.as_str());
+
+    let defined: Vec<&str> = types
         .lines()
+        .map(str::trim_start)
         .filter_map(|l| {
             l.strip_prefix("pub struct ")
                 .or_else(|| l.strip_prefix("pub enum "))
+                .or_else(|| l.strip_prefix("pub type "))
         })
         .map(|rest| {
             rest.split([' ', '{', '(', '<', ';'])
@@ -173,6 +290,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
                 .trim()
         })
         .filter(|n| !n.is_empty())
+        .chain(re_exports(types, "pub use crate::wire::types::{"))
         .collect();
     assert!(
         defined.len() > 100,
@@ -180,16 +298,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
         defined.len()
     );
 
-    let list = MOD
-        .split_once("pub use types::{")
-        .and_then(|(_, rest)| rest.split_once("};"))
-        .map(|(inner, _)| inner)
-        .expect("http/mod.rs must re-export types");
-    let exported: Vec<&str> = list
-        .split(',')
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .collect();
+    let exported: Vec<&str> = re_exports(module, "pub use types::{").collect();
 
     let missing: Vec<&&str> = defined.iter().filter(|n| !exported.contains(n)).collect();
     assert!(

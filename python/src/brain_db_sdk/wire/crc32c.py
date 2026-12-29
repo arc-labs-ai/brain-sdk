@@ -1,4 +1,4 @@
-"""CRC32C (Castagnoli) — the checksum the BRN0 frame header uses.
+"""CRC32C (Castagnoli) — the checksum the BRNF frame header uses.
 
 Pure-Python so the codec has no native/network dependency for a core
 function. The algorithm is the reflected Castagnoli CRC (polynomial

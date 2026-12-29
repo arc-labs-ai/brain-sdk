@@ -1,30 +1,29 @@
-"""Feature: idempotency by request id — replaying a write with the same
-``request_id`` returns the cached response, not a second row.
+"""Native write idempotency against a live Brain.
 
-This is what makes at-least-once client retries safe, and the SDK's own retry
-layer depends on it. Integration only; gated on ``BRAIN_SDK_IT_DATA`` via the
-``it`` fixture.
-
-Ported from the Rust suite, which had it and the other two SDKs did not.
+Integration only, gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
 """
 
 from __future__ import annotations
 
-from brain_db_sdk import EncodeBuilder, new_id
-from brain_db_sdk.wire.types import EntityCreateRequest
+import uuid
+
+import pytest
+
+from brain_db_sdk import CallOptions, EncodeBuilder
+from brain_db_sdk.errors import ServerError
+from brain_db_sdk.wire.types import EntityCreateRequest, ErrorCategory
 
 
 def test_repeated_encode_is_idempotent(it):
     client, _space = it.connect_fresh()
     try:
-        # One request value, so one request_id, sent twice: a retry, not a
-        # second write.
         req = EncodeBuilder("A memory that must not double on retry.").build()
-        first = client.encode(req)
-        second = client.encode(req)
+        options = CallOptions(idempotency_key=uuid.uuid4().bytes)
+        first = client.encode(req, options).value
+        second = client.encode(req, options).value
 
         assert first.memory_id == second.memory_id, (
-            "same request_id must return the same memory, not a second row"
+            "the same idempotency key must return the original memory"
         )
         assert first.lsn == second.lsn, "the retry replays the cached response"
     finally:
@@ -40,13 +39,20 @@ def test_repeated_create_entity_is_idempotent(it):
             aliases=[],
             attributes_blob=[],
             session_id=0,
-            request_id=new_id(),
         )
-        first = client.create_entity(req)
-        second = client.create_entity(req)
+        options = CallOptions(idempotency_key=uuid.uuid4().bytes)
+        first = client.create_entity(req, options)
+        assert first.value.entity_id
+        assert not first.receipt.replayed
 
-        assert first.entity_id == second.entity_id, (
-            "same request_id must resolve to the same entity"
-        )
+        with pytest.raises(ServerError) as caught:
+            client.create_entity(req, options)
+
+        assert caught.value.code == 0x0060  # IdempotencyConflict
+        assert caught.value.category == ErrorCategory.CONFLICT
+        assert caught.value.receipt is not None
+        assert caught.value.receipt.replayed
+        assert caught.value.receipt.server_request_id == first.server_request_id
+        assert caught.value.receipt.outcome == first.receipt.outcome
     finally:
         client.close()

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run the cross-language HTTP edge integration suites against a live server.
 #
-# Two files per language:
-#   test_http_edge / http-edge / http_edge              the six-verb smoke
-#   test_http_all_operations / http-all-operations / …  all 25 verbs, plus
-#                                                       the failure paths
+# Two suites per language (python/tests/, typescript/test/, rust/tests/):
+#   http_edge / http-edge / http_edge                       the six-verb smoke
+#   http_all_operations / http-all-operations / …           all 25 verbs, plus
+#                                                           the failure paths
 #
 # EXPECT THIS TO TAKE MINUTES, NOT SECONDS. A full pass makes more requests
 # than a Free plan's 60/minute allows, so the suites are deliberately patient:
@@ -33,7 +33,8 @@ echo "── python ────────────────────
 (
   cd "$repo_dir/python"
   PYTHONPATH=src "${py_runner[@]}" -q \
-    tests/test_http_edge.py tests/test_http_all_operations.py
+    tests/http_edge/test_http_edge.py \
+    tests/http_all_operations/test_http_all_operations.py
 )
 
 echo "── typescript ─────────────────────────────────────────────────────────"
@@ -42,7 +43,8 @@ echo "── typescript ──────────────────�
   # The all-operations pass can sit inside a rate-limit window, which is well
   # past vitest's 5s default.
   npm test -- --run --testTimeout=180000 \
-    test/http-edge.test.ts test/http-all-operations.test.ts
+    test/http-edge/http-edge.test.ts \
+    test/http-all-operations/http-all-operations.test.ts
 )
 
 echo "── rust ───────────────────────────────────────────────────────────────"

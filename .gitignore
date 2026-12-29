@@ -17,3 +17,6 @@ node_modules/
 
 # OS
 .DS_Store
+
+# build output of any tool crate
+**/target/

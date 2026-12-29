@@ -26,7 +26,7 @@
           "path": "typescript/package.json",
           "jsonpath": "$.version"
         },
-        { "type": "generic", "path": "typescript/src/index.ts" }
+        { "type": "generic", "path": "typescript/src/version.ts" }
       ],
 
       "changelog-sections": [

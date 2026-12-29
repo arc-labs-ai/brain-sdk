@@ -17,14 +17,57 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
-from http.client import HTTPResponse
+from http.client import HTTPException, HTTPResponse
 from typing import Any, Optional, Union
 
 from .errors import BrainHttpError
-from .types import SubscriptionClosed, SubscriptionEvent
+from .metadata import REQUEST_ID_HEADER, HttpReceipt, parse_receipt, parse_request_id
+from .types import (
+    ForgottenEvent,
+    LaggedEvent,
+    LifecycleEvent,
+    LiveLaggedEvent,
+    RestoredEvent,
+    SubscriptionClosed,
+    SubscriptionEvent,
+    SupersededEvent,
+)
 
-#: What arrives on the feed: a change, or the terminal close.
-FeedItem = Union[SubscriptionEvent, SubscriptionClosed]
+
+@dataclass(frozen=True)
+class SubscriptionReceipt:
+    """Receipt for opening a change feed."""
+
+    server_request_id: int | None
+    receipt: HttpReceipt
+
+
+class SubscriptionDecodeError(BrainHttpError):
+    """A malformed event ended the feed."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(0, "protocol", f"decode subscription frame: {detail}")
+
+
+FeedItem = Union[
+    SubscriptionEvent,
+    LifecycleEvent,
+    LaggedEvent,
+    LiveLaggedEvent,
+    SupersededEvent,
+    RestoredEvent,
+    ForgottenEvent,
+    SubscriptionClosed,
+    SubscriptionReceipt,
+]
+
+
+_JOURNAL_FRAMES = {
+    "live_lagged": LiveLaggedEvent,
+    "superseded": SupersededEvent,
+    "restored": RestoredEvent,
+    "forgotten": ForgottenEvent,
+}
 
 
 @dataclass
@@ -33,6 +76,7 @@ class _Frame:
 
     event: Optional[str]
     data: str
+    cursor: str | None
 
 
 class Subscription:
@@ -45,21 +89,17 @@ class Subscription:
 
     def __init__(self, response: HTTPResponse) -> None:
         self._resp = response
+        self.server_request_id = parse_request_id(response.headers.get(REQUEST_ID_HEADER))
         self._buf = b""
         self._event: Optional[str] = None
         self._data: list[str] = []
-        self._last_id: Optional[str] = None
+        self._frame_id: str | None = None
+        self._last_id: str | None = None
         self._closed = False
 
     @property
     def last_event_id(self) -> Optional[str]:
-        """The id of the most recent event — its LSN.
-
-        Pass it as ``from_lsn`` on a reconnect to resume after it. Kept here
-        so a caller that loses the connection mid-loop still has it; the
-        alternative is tracking every event's lsn yourself purely to know
-        where you were.
-        """
+        """The latest delivered opaque cursor to send in Last-Event-ID."""
         return self._last_id
 
     def close(self) -> None:
@@ -78,27 +118,43 @@ class Subscription:
         return self
 
     def __next__(self) -> FeedItem:
-        while True:
-            frame = self._take_frame()
-            if frame is not None:
-                return self._decode(frame)
-            # Anything already buffered may complete a frame without another
-            # read — one TCP segment often carries several events.
-            chunk = self._resp.read(4096)
-            if not chunk:
+        if self._closed:
+            raise StopIteration
+        delivered = False
+        try:
+            while not self._closed:
+                frame = self._take_frame()
+                if frame is not None:
+                    item = self._decode(frame)
+                    if frame.cursor is not None:
+                        self._last_id = frame.cursor
+                    if isinstance(item, SubscriptionClosed):
+                        if item.final_cursor is not None:
+                            self._last_id = item.final_cursor
+                        self.close()
+                    delivered = True
+                    return item
+                chunk = self._resp.read1(4096)
+                if not chunk:
+                    if self._buf or self._data:
+                        raise SubscriptionDecodeError("incomplete SSE frame")
+                    break
+                self._buf += chunk
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise SubscriptionDecodeError(str(exc)) from exc
+        except (HTTPException, OSError) as exc:
+            raise BrainHttpError(0, "transport", f"read subscription: {exc}") from exc
+        finally:
+            if not delivered:
                 self.close()
-                # A clean close with nothing pending ends the iteration: the
-                # edge closes after its terminal event, which the caller has
-                # already seen.
-                raise StopIteration
-            self._buf += chunk
+        raise StopIteration
 
     def _take_frame(self) -> Optional[_Frame]:
         """Pull one complete frame out of the buffer, if there is one."""
         while b"\n" in self._buf:
             raw, self._buf = self._buf.split(b"\n", 1)
             # `\r\n` is as legal as `\n`; servers and proxies differ.
-            line = raw.rstrip(b"\r").decode("utf-8", "replace")
+            line = raw.rstrip(b"\r").decode("utf-8")
 
             if not line:
                 # Blank line dispatches the frame.
@@ -106,10 +162,12 @@ class Subscription:
                     # A keep-alive comment produces no data; nothing to
                     # dispatch, keep reading.
                     self._event = None
+                    self._frame_id = None
                     continue
-                frame = _Frame(event=self._event, data="\n".join(self._data))
+                frame = _Frame(self._event, "\n".join(self._data), self._frame_id)
                 self._event = None
                 self._data = []
+                self._frame_id = None
                 return frame
 
             # A comment — the keep-alive the edge sends on an idle feed.
@@ -121,22 +179,33 @@ class Subscription:
             if field == "event":
                 self._event = value
             elif field == "id":
-                self._last_id = value
+                if "\x00" in value:
+                    raise ValueError("invalid SSE cursor")
+                self._frame_id = value
             elif field == "data":
                 self._data.append(value)
             # `retry` and anything unknown are ignored, per the SSE spec.
         return None
 
-    @staticmethod
-    def _decode(frame: _Frame) -> FeedItem:
-        try:
-            payload: dict[str, Any] = json.loads(frame.data)
-        except ValueError as exc:
-            # `BrainHttpError(0, "transport", ...)` is how every other transport
-            # failure in this tier is raised; there is no `.transport`
-            # constructor, and calling one turned a malformed frame into an
-            # AttributeError from inside the error path itself.
-            raise BrainHttpError(0, "transport", f"decode subscription frame: {exc}") from exc
+    def _decode(self, frame: _Frame) -> FeedItem:
+        payload: dict[str, Any] = json.loads(frame.data)
+        if not isinstance(payload, dict):
+            raise TypeError("expected an SSE data object")
+        if frame.event == "receipt":
+            return SubscriptionReceipt(self.server_request_id, parse_receipt(payload["receipt"]))
         if frame.event == "closed":
             return SubscriptionClosed.from_dict(payload)
+        if frame.event in ("lifecycle", "lagged"):
+            if not frame.cursor:
+                raise ValueError("missing SSE cursor")
+            if frame.event == "lifecycle":
+                return LifecycleEvent.from_dict(payload, frame.cursor)
+            return LaggedEvent.from_dict(payload, frame.cursor)
+        if frame.event is not None and (decoder := _JOURNAL_FRAMES.get(frame.event)):
+            if not frame.cursor:
+                raise ValueError(f"{frame.event}: missing SSE cursor")
+            try:
+                return decoder.from_dict(payload, frame.cursor)
+            except ValueError as exc:
+                raise ValueError(f"{frame.event}: {exc}") from exc
         return SubscriptionEvent.from_dict(payload)

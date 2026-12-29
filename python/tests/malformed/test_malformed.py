@@ -28,7 +28,6 @@ VECTORS = json.loads(
 # The shared taxonomy name -> this SDK's exception class.
 EXPECTED = {
     "BadMagic": F.BadMagic,
-    "BadVersion": F.BadVersion,
     "BadHeaderCrc": F.BadHeaderCrc,
     "BadPayloadCrc": F.BadPayloadCrc,
     "OversizePayload": F.OversizePayload,

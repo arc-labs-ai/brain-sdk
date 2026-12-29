@@ -8,7 +8,6 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::new_id;
 use brain_db_sdk::wire::types::{MaterializeProceduralRequest, WaitMode};
 use brain_db_sdk::EncodeBuilder;
 
@@ -33,45 +32,54 @@ async fn materialize_returns_a_coherent_block() {
         "I dislike being interrupted with clarifying questions mid-task.",
     ] {
         client
-            .encode(&EncodeBuilder::new(text).wait(WaitMode::Derived).build())
+            .encode(
+                &EncodeBuilder::new(text).wait(WaitMode::Derived).build(),
+                &brain_db_sdk::CallOptions::default(),
+            )
             .await
             .expect("encode source memory");
     }
 
     let resp = client
-        .materialize_procedural(&MaterializeProceduralRequest {
-            space_id: client.space_id(),
-            session_filter: None,
-            top_k: 10,
-            min_confidence: 0.0,
-            categories: vec![],
-            request_id: new_id(),
-            act_as: None,
-        })
+        .materialize_procedural(
+            &MaterializeProceduralRequest {
+                space_id: client.space_id(),
+                session_filter: None,
+                top_k: 10,
+                min_confidence: 0.0,
+                categories: vec![],
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("materialize_procedural");
 
     // Shape invariants that hold for any extraction outcome:
     // the selected set never exceeds the candidate pool, nor the requested cap.
     assert!(
-        u32::try_from(resp.statement_ids.len()).unwrap_or(u32::MAX) <= resp.total_candidates,
+        u32::try_from(resp.value.statement_ids.len()).unwrap_or(u32::MAX)
+            <= resp.value.total_candidates,
         "materialized ids ({}) cannot exceed total candidates ({})",
-        resp.statement_ids.len(),
-        resp.total_candidates
+        resp.value.statement_ids.len(),
+        resp.value.total_candidates
     );
     assert!(
-        resp.statement_ids.len() <= 10,
+        resp.value.statement_ids.len() <= 10,
         "materialized ids respect top_k = 10 (got {})",
-        resp.statement_ids.len()
+        resp.value.statement_ids.len()
     );
     // The server always renders a system block — a header template even when
     // nothing was distilled — so the read verb never returns an empty payload.
     assert!(
-        !resp.system_block.is_empty(),
+        !resp.value.system_block.is_empty(),
         "materialize always renders a system block"
     );
     // Every returned id is a full 16-byte statement id.
-    for id in &resp.statement_ids {
+    for id in &resp.value.statement_ids {
         assert_eq!(id.len(), 16, "statement ids are 16-byte ids");
     }
 
@@ -89,30 +97,38 @@ async fn materialize_on_empty_space_is_empty_not_error() {
     let (client, _agent) = it.connect_fresh().await;
 
     let resp = client
-        .materialize_procedural(&MaterializeProceduralRequest {
-            space_id: client.space_id(),
-            session_filter: None,
-            top_k: 5,
-            min_confidence: 0.5,
-            categories: vec!["style".to_string()],
-            request_id: new_id(),
-            act_as: None,
-        })
+        .materialize_procedural(
+            &MaterializeProceduralRequest {
+                space_id: client.space_id(),
+                session_filter: None,
+                top_k: 5,
+                min_confidence: 0.5,
+                categories: vec!["style".to_string()],
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("materialize_procedural on an empty space");
 
     assert!(
-        resp.statement_ids.is_empty(),
+        resp.value.statement_ids.is_empty(),
         "no statements to materialize from an empty space"
     );
-    assert_eq!(resp.total_candidates, 0, "no candidates in an empty space");
+    assert_eq!(
+        resp.value.total_candidates, 0,
+        "no candidates in an empty space"
+    );
     assert!(
-        !resp.trimmed_by_budget,
+        !resp.value.trimmed_by_budget,
         "nothing to trim when there are no candidates"
     );
     // The block is still rendered (a header + sentinel), never empty.
     assert!(
-        !resp.system_block.is_empty(),
+        !resp.value.system_block.is_empty(),
         "an empty space still renders a header block"
     );
 

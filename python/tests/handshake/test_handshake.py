@@ -5,14 +5,16 @@ Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture; skips offline.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
-from brain_db_sdk import Auth, BrainClient, new_id
+from brain_db_sdk import Auth, BrainClient
 from brain_db_sdk.errors import ServerError
 
 
 def test_minted_token_resolves_session(it):
-    agent = new_id()
+    agent = uuid.uuid4().bytes
     client = it.connect_as(agent)
     try:
         session = client.connection
@@ -20,7 +22,6 @@ def test_minted_token_resolves_session(it):
         # is exactly the one the key was minted for, bound to the tenant.
         assert session.space_id == agent
         assert session.namespace == it.namespace
-        assert session.chosen_version == 1
     finally:
         client.close()
 

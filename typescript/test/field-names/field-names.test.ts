@@ -29,7 +29,14 @@
 
 import { describe, it, expect } from "vitest";
 
-import { FRAME_CASE, codecs, corpusIndex, readBin, readJsonText } from "../common/_corpus.js";
+import {
+  FRAME_CASE,
+  codecs,
+  corpusIndex,
+  readBin,
+  isEnvelopeMirror,
+  readJsonText,
+} from "../common/_corpus.js";
 
 /**
  * Structurally absent from the CBOR map, so absence from the mirror says
@@ -158,6 +165,14 @@ function isDefaulted(v: unknown): boolean {
 function compare(got: unknown, exp: unknown, path: string, errors: string[]): void {
   if (isUnionNode(got, exp)) return;
 
+  // The SDK surfaces a server request id as the u128 its 16 big-endian wire
+  // bytes spell; the projection renders it as a decimal string.
+  if (path.endsWith(".server_request_id") && typeof got === "string" && Array.isArray(exp)) {
+    const packed = exp.reduce((id: bigint, b) => (id << 8n) | BigInt(String(b)), 0n);
+    if (got !== packed.toString()) errors.push(`${path}: ${got} != ${JSON.stringify(exp)}`);
+    return;
+  }
+
   // An f32 holding a whole number decodes to `0`, which is indistinguishable
   // from an integer by value; the mirror writes it `0.0`. Compare numerically
   // when one side is a number and the other its decimal string.
@@ -185,6 +200,23 @@ function compare(got: unknown, exp: unknown, path: string, errors: string[]): vo
   if (bothObjects) {
     const g = got as Record<string, unknown>;
     const e = exp as Record<string, unknown>;
+    // The assertion model uses snake-case external tags. Compare the payload's
+    // properties after independently checking the SDK's discriminant.
+    const { kind, ...payload } = g;
+    if (typeof kind === "string" && Object.keys(e).length === 1 && kind in e) {
+      if (kind === "admitted") {
+        compare(payload.assertion_id, e[kind], `${path}.${kind}`, errors);
+      } else if (kind === "known" || kind === "uncertain") {
+        compare(payload.point, e[kind], `${path}.${kind}`, errors);
+      } else if (kind === "span") {
+        compare(payload.span, e[kind], `${path}.${kind}`, errors);
+      } else if (kind === "rejected" || kind === "dropped") {
+        compare(payload.reason, e[kind], `${path}.${kind}`, errors);
+      } else {
+        compare(payload, e[kind], `${path}.${kind}`, errors);
+      }
+      return;
+    }
     for (const k of Object.keys(g)) {
       if (k in e) continue;
       if (MIRROR_OMITS.has(k) || isDefaulted(g[k])) continue;
@@ -226,7 +258,9 @@ describe("declared property names match the server", () => {
     it(entry.name, () => {
       const decoded = codec.decode(readBin(entry.name));
       const errors: string[] = [];
-      compare(project(decoded), parseMirror(readJsonText(entry.name)), entry.name, errors);
+      const parsed = parseMirror(readJsonText(entry.name));
+      const mirror = isEnvelopeMirror(parsed) ? parsed.body : parsed;
+      compare(project(decoded), mirror, entry.name, errors);
       expect(
         errors,
         `${entry.name}: declared properties disagree with the server\n  ${errors.join("\n  ")}`,

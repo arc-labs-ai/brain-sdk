@@ -52,9 +52,18 @@ fn the_clients_and_their_config_are_send_and_sync() {
 /// against the concrete futures rather than the generic helpers behind them.
 /// Never called — compiling it is the assertion.
 fn _wire_verb_futures_are_send(client: &BrainClient) {
-    assert_send(&client.encode(&EncodeBuilder::new("").build()));
-    assert_send(&client.recall(&RecallBuilder::new("").build()));
-    assert_send(&client.forget(&ForgetBuilder::new(0).build()));
+    assert_send(&client.encode(
+        &EncodeBuilder::new("").build(),
+        &brain_db_sdk::CallOptions::default(),
+    ));
+    assert_send(&client.recall(
+        &RecallBuilder::new("").build(),
+        &brain_db_sdk::CallOptions::default(),
+    ));
+    assert_send(&client.forget(
+        &ForgetBuilder::new(0).build(),
+        &brain_db_sdk::CallOptions::default(),
+    ));
 }
 
 /// `close` consumes the client, so it needs an owned one rather than a borrow.

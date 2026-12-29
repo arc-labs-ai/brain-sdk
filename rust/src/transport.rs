@@ -1,4 +1,4 @@
-//! Async frame transport: read and write whole BRN0 frames over a byte
+//! Async frame transport: read and write whole BRNF frames over a byte
 //! stream.
 //!
 //! This is the seam between the byte stream (a TCP socket, or any
@@ -30,6 +30,16 @@ pub enum BrainStream {
     Plain(TcpStream),
     /// The TLS 1.3 stream used when TLS is configured.
     Tls(Box<TlsStream<TcpStream>>),
+    /// An in-memory stream with simulated connection metadata for unit tests.
+    #[cfg(test)]
+    Mock {
+        /// Byte stream connected to the in-process server.
+        stream: tokio::io::DuplexStream,
+        /// Simulated connected peer IP address.
+        peer: std::net::IpAddr,
+        /// Whether the simulated connection negotiated TLS.
+        tls: bool,
+    },
 }
 
 impl AsyncRead for BrainStream {
@@ -41,6 +51,8 @@ impl AsyncRead for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -54,6 +66,8 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -61,6 +75,8 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
             Self::Tls(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -68,6 +84,8 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Tls(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }

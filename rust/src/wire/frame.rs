@@ -1,20 +1,19 @@
 //! Brain wire-protocol frame codec.
 //!
-//! Re-implements Brain's 32-byte `BRN0` frame header. The conformance
+//! Re-implements Brain's 31-byte `BRNF` frame header. The conformance
 //! corpus is the drift guard against the server.
 //!
 //! Layout — all multi-byte integers big-endian:
 //! ```text
-//! byte  0..4   magic "BRN0"
-//! byte  4      version (= 1)
-//! byte  5..7   opcode (u16 BE; high byte = namespace 0x00 / 0x01)
-//! byte  7      flags (EOS=0x80, MPL=0x40, CMP=0x20)
-//! byte  8..12  header_crc32c (u32 BE) — CRC32C over header bytes 0..8 ++ 12..32
-//! byte 12..16  stream_id (u32 BE)
-//! byte 16..19  payload_len (u24 BE)
-//! byte 19      reserved_a (= 0)
-//! byte 20..24  payload_crc32c (u32 BE; 0 when payload empty)
-//! byte 24..32  reserved_b (8 bytes, = 0)
+//! byte  0..4   magic "BRNF"
+//! byte  4..6   opcode (u16 BE; high byte = namespace 0x00 / 0x01)
+//! byte  6      flags (EOS=0x80, MPL=0x40, CMP=0x20)
+//! byte  7..11  header_crc32c (u32 BE) — CRC32C over header bytes 0..7 ++ 11..31
+//! byte 11..15  stream_id (u32 BE)
+//! byte 15..18  payload_len (u24 BE)
+//! byte 18      reserved_a (= 0)
+//! byte 19..23  payload_crc32c (u32 BE; 0 when payload empty)
+//! byte 23..31  reserved_b (8 bytes, = 0)
 //! ```
 //! Payload (not part of this header) = CBOR map + optional trailing raw
 //! little-endian f32 vector section.
@@ -27,16 +26,13 @@
 // beyond their name (written below) would be lost in the noise.
 #![allow(missing_docs)]
 
-/// Magic bytes at offset 0: ASCII `"BRN0"`.
-pub const MAGIC: [u8; 4] = *b"BRN0";
-
-/// Wire-protocol version (header byte 4).
-pub const WIRE_VERSION: u8 = 1;
+/// Magic bytes at offset 0: ASCII `"BRNF"`.
+pub const MAGIC: [u8; 4] = *b"BRNF";
 
 /// Total header size, in bytes.
-pub const HEADER_SIZE: usize = 32;
+pub const HEADER_SIZE: usize = 31;
 
-// Frame flag bits (header byte 7).
+// Frame flag bits (header byte 6).
 pub const FLAG_EOS: u8 = 0x80;
 pub const FLAG_MPL: u8 = 0x40;
 pub const FLAG_CMP: u8 = 0x20;
@@ -50,17 +46,16 @@ pub const FLAGS_DEFINED_MASK: u8 = FLAG_EOS | FLAG_MPL | FLAG_CMP;
 pub const OPCODE_NS_SUBSTRATE: u8 = 0x00;
 pub const OPCODE_NS_TYPED_GRAPH: u8 = 0x01;
 
-// Field byte offsets within the 32-byte header.
+// Field byte offsets within the 31-byte header.
 pub const OFF_MAGIC: usize = 0;
-pub const OFF_VERSION: usize = 4;
-pub const OFF_OPCODE: usize = 5;
-pub const OFF_FLAGS: usize = 7;
-pub const OFF_HEADER_CRC: usize = 8;
-pub const OFF_STREAM_ID: usize = 12;
-pub const OFF_PAYLOAD_LEN: usize = 16;
-pub const OFF_RESERVED_A: usize = 19;
-pub const OFF_PAYLOAD_CRC: usize = 20;
-pub const OFF_RESERVED_B: usize = 24;
+pub const OFF_OPCODE: usize = 4;
+pub const OFF_FLAGS: usize = 6;
+pub const OFF_HEADER_CRC: usize = 7;
+pub const OFF_STREAM_ID: usize = 11;
+pub const OFF_PAYLOAD_LEN: usize = 15;
+pub const OFF_RESERVED_A: usize = 18;
+pub const OFF_PAYLOAD_CRC: usize = 19;
+pub const OFF_RESERVED_B: usize = 23;
 
 /// Max payload size: `2^24 - 1` (the u24 `payload_len` field).
 pub const MAX_PAYLOAD_BYTES: usize = 0xff_ff_ff;
@@ -70,12 +65,9 @@ pub const MAX_PAYLOAD_BYTES: usize = 0xff_ff_ff;
 /// connection (a corrupt frame desynchronizes the byte stream).
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FrameError {
-    /// First four bytes were not `b"BRN0"`.
+    /// First four bytes were not `b"BRNF"`.
     #[error("bad frame magic")]
     BadMagic,
-    /// Version byte did not match [`WIRE_VERSION`].
-    #[error("unsupported wire version: got {got}, expected {expected}")]
-    BadVersion { got: u8, expected: u8 },
     /// `header_crc32c` did not match the recomputed CRC.
     #[error("header CRC mismatch")]
     BadHeaderCrc,
@@ -107,7 +99,7 @@ pub struct Frame {
 }
 
 /// CRC32C over the header bytes that exclude the `header_crc32c` field
-/// itself: bytes `0..8` concatenated with `12..32`. The 4-byte CRC slot
+/// itself: bytes `0..7` concatenated with `11..31`. The 4-byte CRC slot
 /// is held at zero so encode and decode agree on the covered bytes.
 fn compute_header_crc(header: &[u8; HEADER_SIZE]) -> u32 {
     let mut buf = [0u8; HEADER_SIZE - 4];
@@ -128,7 +120,7 @@ impl Frame {
         }
     }
 
-    /// Serialize the frame to a wire-ready byte vector: the 32-byte
+    /// Serialize the frame to a wire-ready byte vector: the 31-byte
     /// header with both CRC32C fields computed, followed by the payload.
     ///
     /// # Errors
@@ -163,15 +155,14 @@ impl Frame {
         {
             let header = &mut out[..HEADER_SIZE];
             header[OFF_MAGIC..OFF_MAGIC + 4].copy_from_slice(&MAGIC);
-            header[OFF_VERSION] = WIRE_VERSION;
             header[OFF_OPCODE..OFF_OPCODE + 2].copy_from_slice(&self.opcode.to_be_bytes());
             header[OFF_FLAGS] = self.flags;
-            // header_crc32c (8..12) left zero until computed below.
+            // header_crc32c (7..11) left zero until computed below.
             header[OFF_STREAM_ID..OFF_STREAM_ID + 4].copy_from_slice(&self.stream_id.to_be_bytes());
             #[allow(clippy::cast_possible_truncation)]
             let len_be = (self.payload.len() as u32).to_be_bytes();
             header[OFF_PAYLOAD_LEN..OFF_PAYLOAD_LEN + 3].copy_from_slice(&len_be[1..]);
-            // reserved_a (19) and reserved_b (24..32) left zero.
+            // reserved_a (18) and reserved_b (23..31) left zero.
             // An empty payload carries a zero payload CRC by convention,
             // which crc32c of an empty slice already produces.
             let payload_crc = crc32c::crc32c(&self.payload);
@@ -192,7 +183,7 @@ impl Frame {
     /// Decode a single frame off the front of `bytes`, returning the
     /// frame and the unconsumed tail so a caller can loop over a stream.
     ///
-    /// Validates magic / version / reserved bytes / reserved flag bits,
+    /// Validates magic / reserved bytes / reserved flag bits,
     /// verifies the header CRC, then checks `payload_len` against
     /// [`MAX_PAYLOAD_BYTES`] **before** slicing the payload, and finally
     /// verifies the payload CRC.
@@ -215,12 +206,6 @@ impl Frame {
 
         if header[OFF_MAGIC..OFF_MAGIC + 4] != MAGIC {
             return Err(FrameError::BadMagic);
-        }
-        if header[OFF_VERSION] != WIRE_VERSION {
-            return Err(FrameError::BadVersion {
-                got: header[OFF_VERSION],
-                expected: WIRE_VERSION,
-            });
         }
         if header[OFF_RESERVED_A] != 0 || header[OFF_RESERVED_B..HEADER_SIZE] != [0u8; 8] {
             return Err(FrameError::ReservedNonZero);
@@ -335,19 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_version() {
-        let mut bytes = sample().encode().expect("frame fits");
-        bytes[OFF_VERSION] = 99;
-        assert_eq!(
-            Frame::decode(&bytes),
-            Err(FrameError::BadVersion {
-                got: 99,
-                expected: 1
-            })
-        );
-    }
-
-    #[test]
     fn rejects_bad_header_crc() {
         let mut bytes = sample().encode().expect("frame fits");
         bytes[OFF_HEADER_CRC] ^= 0xFF;
@@ -390,11 +362,11 @@ mod tests {
     #[test]
     fn rejects_truncated_header() {
         let bytes = sample().encode().expect("frame fits");
-        let truncated = &bytes[..10];
+        let truncated = &bytes[..HEADER_SIZE - 1];
         assert_eq!(
             Frame::decode(truncated),
             Err(FrameError::Truncated {
-                have: 10,
+                have: HEADER_SIZE - 1,
                 need: HEADER_SIZE
             })
         );

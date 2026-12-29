@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import typing
+from types import UnionType
 from typing import Any, Union, get_args, get_origin
 
 import pytest
@@ -82,6 +83,20 @@ HANDOFFS: list[tuple[type, str, type, str, str]] = [
     (
         T.MemoryListItem,
         "memory_id",
+        T.MemoryGetRequest,
+        "memory_id",
+        "page the space, then read a row's detail",
+    ),
+    (
+        T.MemoryListItem,
+        "memory_id",
+        T.MemorySimilarRequest,
+        "memory_id",
+        "page the space, then look up a row's nearest peers",
+    ),
+    (
+        T.MemoryListItem,
+        "memory_id",
         T.ForgetRequest,
         "memory_id",
         "page the space, then forget a row",
@@ -102,6 +117,41 @@ HANDOFFS: list[tuple[type, str, type, str, str]] = [
     ),
     (T.MemoryResult, "memory_id", T.ForgetRequest, "memory_id", "recall a memory, then forget it"),
     (
+        T.MemoryResult,
+        "memory_id",
+        T.MemoryHistoryRequest,
+        "memory_id",
+        "recall a memory, then read its history",
+    ),
+    (
+        T.MemoryResult,
+        "memory_id",
+        T.MemoryRelatedRequest,
+        "memory_id",
+        "recall a memory, then find related memories",
+    ),
+    (
+        T.MemoryResult,
+        "memory_id",
+        T.MemorySupersedeRequest,
+        "memory_id",
+        "recall a memory, then supersede it",
+    ),
+    (
+        T.MemoryResult,
+        "memory_id",
+        T.ReextractRequest,
+        "memory_id",
+        "recall a memory, then reextract it",
+    ),
+    (
+        T.EncodeResponse,
+        "memory_id",
+        T.RestoreRequest,
+        "memory_id",
+        "retain the id of a written memory to restore it after forgetting",
+    ),
+    (
         T.MemoryEdge,
         "peer",
         T.MemoryInspectRequest,
@@ -113,7 +163,7 @@ HANDOFFS: list[tuple[type, str, type, str, str]] = [
         "memory_id",
         T.MemoryInspectRequest,
         "memory_id",
-        "see a write on the change feed, then inspect it",
+        "inspect a memory when the change feed includes its id",
     ),
     (
         T.LinkResponse,
@@ -211,6 +261,13 @@ HANDOFFS: list[tuple[type, str, type, str, str]] = [
     (
         T.SessionCreateResponse,
         "session_id",
+        T.SessionGetRequest,
+        "session_id",
+        "create a session, then read it back",
+    ),
+    (
+        T.SessionCreateResponse,
+        "session_id",
         T.SessionDeleteRequest,
         "session_id",
         "create a session, then delete it",
@@ -269,7 +326,7 @@ def _core(annotation: Any) -> Any:
     might be absent.
     """
     origin = get_origin(annotation)
-    if origin is Union:
+    if origin in (Union, UnionType):
         args = [a for a in get_args(annotation) if a is not type(None)]
         if len(args) == 1:
             return _core(args[0])
