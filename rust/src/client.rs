@@ -14,12 +14,12 @@ use crate::wire::types::{
 };
 use crate::{Answered, CallOptions, ResponseEnvelope};
 use std::collections::{BTreeMap, HashSet};
-use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig as RustlsClientConfig, RootCertStore};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
@@ -216,9 +216,8 @@ async fn connect_tls(
             .map_err(|e| BrainError::Protocol(format!("invalid system trust certificate: {e}")))?;
     }
     if let Some(pem) = &tls.additional_root_pem {
-        let mut pem_reader = Cursor::new(pem.as_bytes());
         let mut added = 0;
-        for cert in rustls_pemfile::certs(&mut pem_reader) {
+        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
             let cert = cert.map_err(|e| {
                 BrainError::Protocol(format!("invalid additional TLS root certificate: {e}"))
             })?;
