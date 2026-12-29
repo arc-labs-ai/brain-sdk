@@ -151,7 +151,8 @@ def test_the_http_entry_re_exports_every_contract_type_it_defines() -> None:
 
     Comparing the two lists here keeps the decision explicit and the drift
     impossible: the list stays hand-written, and omitting a name from it fails
-    this rather than a caller's import.
+    this rather than a caller's import. A class whose name starts with an
+    underscore is module-internal and not part of the surface.
     """
     import ast
     import pathlib
@@ -159,7 +160,11 @@ def test_the_http_entry_re_exports_every_contract_type_it_defines() -> None:
     from brain_db_sdk.http import types as http_types
 
     source = pathlib.Path(http_types.__file__).read_text()
-    defined = {node.name for node in ast.parse(source).body if isinstance(node, ast.ClassDef)}
+    defined = {
+        node.name
+        for node in ast.parse(source).body
+        if isinstance(node, ast.ClassDef) and not node.name.startswith("_")
+    }
     assert len(defined) > 50, (
         f"parsed only {len(defined)} contract types — the parse, not the surface, is what broke"
     )

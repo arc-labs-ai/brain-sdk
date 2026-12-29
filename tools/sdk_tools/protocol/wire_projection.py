@@ -54,12 +54,13 @@ def encoded_type(ty: str, aliases: dict | None = None, resolving: frozenset = fr
 
 
 def _wire_member(ty: str, serde: dict, names: set[str], aliases: dict) -> str:
+    declared = ty.strip()
     ty = encoded_type(ty, aliases)
     serializer = serde.pop("serialize_with", None)
     adapter = serde.get("with")
     if serializer in ("schema_generation_id::serialize", "crate::wire::types::schema_generation_id::serialize"):
         adapter = serde["with"] = "schema_generation_id"
-    if serializer == "crate::wire::cbor::opt_byte_array16::serialize" and ty == "Option<[u8; 16]>":
+    if serializer == "crate::wire::opt_byte_array16::serialize" and ty == "Option<[u8; 16]>":
         adapter = serde["with"] = "opt_strict_byte_array16"
     widths = {"entity_id": 16, "schema_generation_id": 32, "byte_array16": 16, "byte_array32": 32}
     if adapter in widths:
@@ -73,7 +74,7 @@ def _wire_member(ty: str, serde: dict, names: set[str], aliases: dict) -> str:
     if adapter == "opt_strict_byte_array16" and ty == "Option<[u8; 16]>":
         serde["with"] = "optional_byte_string"
     if (
-        ty in names and adapter == f"{ty}Codec"
+        ty in names and adapter in (f"{ty}Codec", f"{declared}Codec")
         or (ty, adapter) in {
             ("AssertionId", "assertion_id"),
             ("Option<AssertionId>", "optional"),
@@ -87,8 +88,11 @@ def _wire_member(ty: str, serde: dict, names: set[str], aliases: dict) -> str:
 
 
 def tuple_member(member: str) -> tuple[str, dict]:
-    match = re.fullmatch(r'#\[serde\(with\s*=\s*"([^"]+)"\)\]\s*(.+)', member)
-    return (match[2], {"with": match[1]}) if match else (member, {})
+    """A tuple member's type and its serde codec arguments."""
+    match = re.fullmatch(r'#\[serde\(\s*((?:\w+\s*=\s*"[^"]*"\s*,?\s*)+)\)\]\s*(.+)', member)
+    if not match:
+        return member, {}
+    return match[2], dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', match[1]))
 
 
 def _wire_fields(fields: list[dict], names: set[str], aliases: dict, *, keep_skipped: bool = False) -> list[dict]:
@@ -130,6 +134,8 @@ def wire_projection(manifest: dict, views: dict, *, keep_skipped: bool = False) 
         entry["fields"] = _wire_fields(entry["fields"], names, aliases, keep_skipped=keep_skipped)
         if "newtype" in entry:
             entry["newtype"] = encoded_type(entry["newtype"], aliases)
+        elif is_validated_string(entry):
+            entry["newtype"] = "String"
     for entry in enums.values():
         variants = []
         rename_all = entry["serde"].pop("rename_all", None)
@@ -193,7 +199,8 @@ def server_wire_projection(server: dict, sdk: dict) -> dict:
             for field in structs[owner]["fields"]:
                 field["type"] = re.sub(rf"\b{kind}\b", f"Trace{kind}", field["type"])
 
-    views = view_names(structs | enums, sdk["structs"] | sdk["enums"])
+    sdk_names = sdk["structs"].keys() | sdk["enums"].keys()
+    views = view_names(structs | enums, sdk_names)
     views["AdmissionDiagnosticView"] = "AdmissionDiagnostic"
     # The two server zone declarations serialize identically. Compare each
     # declaration before sharing the SDK's Zone type.
@@ -202,4 +209,26 @@ def server_wire_projection(server: dict, sdk: dict) -> dict:
         raise ValueError("creation time and assertion time zone encodings differ")
     views["CreatedAtZoneView"] = "Zone"
     del enums["CreatedAtZoneView"]
+    for kind, codec, remote in remote_view_twins(manifest, projected, sdk_names):
+        del manifest[kind][codec]
+        views[remote] = f"{remote}View"
     return wire_projection(manifest, views)
+
+
+def remote_view_twins(manifest: dict, projected: dict, sdk_names) -> list[tuple[str, str, str]]:
+    """Remote codecs that encode exactly as the declared `View` of their type.
+
+    A remote codec for `T` and a declared `TView` with the same projected
+    encoding are one wire type. When the SDK declares `TView` and not `T`,
+    each `(kind, codec, T)` names a codec whose fields read as `TView`.
+    """
+    twins = []
+    for kind in ("structs", "enums"):
+        for codec, entry in manifest[kind].items():
+            remote = entry["serde"].get("remote")
+            if remote is None or remote in sdk_names:
+                continue
+            twin = f"{remote}View"
+            if twin in sdk_names and twin in manifest[kind] and projected[kind][remote] == projected[kind][twin]:
+                twins.append((kind, codec, remote))
+    return twins

@@ -23,6 +23,7 @@ from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
+from typing import get_args
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -51,6 +52,11 @@ from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
     CreatedAt,
+    EdgeEndKind,
+    EdgeEvent,
+    EdgeEventKind,
+    EdgeKind,
+    EdgeOrigin,
     EntityDetail,
     GraphStatement,
     InstantTimePoint,
@@ -91,6 +97,7 @@ from brain_db_sdk.http import (
     StageGraphNode,
     StatementObject,
     StatementValue,
+    SubscriptionEvent,
     TimePrecision,
     TraversalNode,
 )
@@ -1893,7 +1900,13 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     compose_outcomes.append(
         {
             "ordinal": 4,
-            "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[4].time.value"}},
+            "outcome": {
+                "rejected": {
+                    "reason": "malformed_time",
+                    "path": "facts[4].time.value",
+                    "detail": None,
+                }
+            },
         }
     )
     receipt = {
@@ -1904,6 +1917,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
                 "used": empty,
                 "unused": empty,
                 "outcomes": {"rows": compose_outcomes, "total": 5},
+                "opened": {"rows": [], "total": 0, "returned": 0},
             }
         },
         "admit": {
@@ -2036,7 +2050,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     compose = view.receipt.compose["completed"].outcomes
     assert (compose.total, len(compose.rows)) == (5, 5)
     assert [item.outcome for item in compose.rows] == ["decoded"] * 4 + [
-        {"rejected": {"reason": "malformed_time", "path": "facts[4].time.value"}},
+        {"rejected": {"reason": "malformed_time", "path": "facts[4].time.value", "detail": None}},
     ]
     diagnostics = view.receipt.admit["completed"].diagnostics
     assert diagnostics.rows[0] == diagnostics.rows[1]
@@ -2047,6 +2061,236 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         *({"admitted": assertion_id} for assertion_id in ids),
         {"dropped": {"compose_rejected": "malformed_time"}},
     ]
+
+
+def _inspect_dropped_for(reason: object) -> dict:
+    """A traced inspection whose admit stage dropped fact 1 for `reason`."""
+    empty = {"rows": [], "total": 0}
+    return {
+        "memory_id": "42",
+        "text": "Halvorsen Freight invoiced Halvorsen Freight",
+        "sections": {"links": {"items": [], "total": 0, "truncated": False}},
+        "pending": [],
+        "assertion_inspect": {
+            "assertions": empty,
+            "receipt": {
+                "schema_generation_id": "ab" * 32,
+                "detect": "not_run",
+                "compose": "not_run",
+                "admit": {
+                    "completed": {
+                        "outcomes": {
+                            "rows": [{"ordinal": 1, "disposition": {"dropped": reason}}],
+                            "total": 1,
+                        },
+                        "downgrades": empty,
+                        "diagnostics": empty,
+                    }
+                },
+            },
+        },
+    }
+
+
+def test_memory_inspect_reads_a_fact_refused_as_a_self_relation_as_dropped(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    rec.responses = [(200, _inspect_dropped_for("self_relation"), {})]
+    inspected = client.memory_inspect("42", trace=True)
+    assert inspected.assertion_inspect is not None
+    receipt = inspected.assertion_inspect.receipt
+    assert receipt is not None
+    (row,) = receipt.admit["completed"].outcomes.rows
+    assert (row.ordinal, row.disposition) == (1, {"dropped": "self_relation"})
+
+
+@pytest.mark.parametrize("reason", ["self_reference", "SelfRelation", "", 13, None])
+def test_memory_inspect_refuses_an_admission_dropped_for_an_unknown_reason(
+    edge: tuple[BrainHttpClient, _Recorder], reason: object
+) -> None:
+    client, rec = edge
+    rec.responses = [(200, _inspect_dropped_for(reason), {})]
+    with pytest.raises(ValueError, match=r"admission reason|compose rejection"):
+        client.memory_inspect("42", trace=True)
+
+
+#: Edge kind values no client accepts: an unlisted name, the edge's own
+#: ``unknown``, other spellings of a listed name, and non-text values.
+_REFUSED_EDGE_KINDS: list[object] = [
+    "unknown",
+    "refines",
+    "Caused",
+    "FOLLOWED_BY",
+    "followedBy",
+    3,
+    None,
+    ["caused"],
+]
+
+
+def _edge_event_with_kind(kind: object) -> dict[str, object]:
+    return {
+        "from_kind": "memory",
+        "from_id": "5",
+        "to_kind": "entity",
+        "to_id": "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+        "kind": kind,
+        "relation_type_id": None,
+        "weight": 0.5,
+        "relation_id": None,
+        "superseded_relation_id": None,
+        "origin": "auto_derived",
+    }
+
+
+@pytest.mark.parametrize("kind", get_args(EdgeKind))
+def test_every_memory_edge_kind_reads_by_its_name_on_a_recalled_edge(kind: str) -> None:
+    edge = RecallEdge.from_dict({"target": "7", "kind": kind, "weight": 0.5})
+    assert edge == RecallEdge(target="7", kind=kind, weight=0.5)
+
+
+@pytest.mark.parametrize("kind", _REFUSED_EDGE_KINDS)
+def test_a_recalled_edge_with_an_unlisted_or_misspelled_kind_is_refused(kind: object) -> None:
+    with pytest.raises(ValueError, match="invalid response name"):
+        RecallEdge.from_dict({"target": "7", "kind": kind, "weight": 0.5})
+
+
+@pytest.mark.parametrize("kind", get_args(EdgeEventKind))
+def test_every_edge_event_kind_reads_by_its_name(kind: str) -> None:
+    event = SubscriptionEvent.from_dict(
+        {
+            "event_type": "edge",
+            "memory_id": "5",
+            "session_id": None,
+            "text": "",
+            "kind": "episodic",
+            "salience": 0.0,
+            "timestamp_unix_nanos": 1,
+            "lsn": "2",
+            "edge": _edge_event_with_kind(kind),
+        }
+    )
+    assert event.edge == EdgeEvent(
+        from_kind="memory",
+        from_id="5",
+        to_kind="entity",
+        to_id="0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+        kind=kind,
+        relation_type_id=None,
+        weight=0.5,
+        relation_id=None,
+        superseded_relation_id=None,
+        origin="auto_derived",
+    )
+
+
+@pytest.mark.parametrize("kind", [*_REFUSED_EDGE_KINDS, "Mentions", "RELATION"])
+def test_an_edge_event_with_an_unlisted_or_misspelled_kind_is_refused(kind: object) -> None:
+    with pytest.raises(ValueError, match="invalid response name"):
+        EdgeEvent.from_dict(_edge_event_with_kind(kind))
+
+
+_ENTITY_ID = "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"
+
+
+def _edge_end_id(kind: str) -> str:
+    return "5" if kind == "memory" else _ENTITY_ID
+
+
+@pytest.mark.parametrize("from_kind", get_args(EdgeEndKind))
+@pytest.mark.parametrize("to_kind", get_args(EdgeEndKind))
+def test_every_edge_end_kind_reads_by_its_name(from_kind: str, to_kind: str) -> None:
+    event = EdgeEvent.from_dict(
+        {
+            **_edge_event_with_kind("supports"),
+            "from_kind": from_kind,
+            "from_id": _edge_end_id(from_kind),
+            "to_kind": to_kind,
+            "to_id": _edge_end_id(to_kind),
+        }
+    )
+    assert (event.from_kind, event.to_kind) == (from_kind, to_kind)
+    assert (event.from_id, event.to_id) == (_edge_end_id(from_kind), _edge_end_id(to_kind))
+
+
+def test_the_edge_end_kinds_are_memory_and_entity() -> None:
+    assert get_args(EdgeEndKind) == ("memory", "entity")
+
+
+@pytest.mark.parametrize("origin", get_args(EdgeOrigin))
+def test_every_edge_origin_reads_by_its_name(origin: str) -> None:
+    event = EdgeEvent.from_dict({**_edge_event_with_kind("supports"), "origin": origin})
+    assert event.origin == origin
+
+
+def test_the_edge_origins_are_explicit_and_auto_derived() -> None:
+    assert get_args(EdgeOrigin) == ("explicit", "auto_derived")
+
+
+#: End-kind and origin values no client accepts: the retired ``unknown``, an
+#: unlisted name, other spellings of a listed name, and non-text values.
+_REFUSED_EDGE_NAMES: list[object] = ["unknown", "statement", 0, None, ["memory"]]
+
+
+@pytest.mark.parametrize("end", ["from_kind", "to_kind"])
+@pytest.mark.parametrize("value", [*_REFUSED_EDGE_NAMES, "Memory", "ENTITY"])
+def test_an_edge_event_with_an_unlisted_or_misspelled_end_kind_is_refused(
+    end: str, value: object
+) -> None:
+    with pytest.raises(ValueError, match="invalid response name"):
+        EdgeEvent.from_dict({**_edge_event_with_kind("supports"), end: value})
+
+
+@pytest.mark.parametrize("value", [*_REFUSED_EDGE_NAMES, "Explicit", "autoDerived", "AUTO_DERIVED"])
+def test_an_edge_event_with_an_unlisted_or_misspelled_origin_is_refused(value: object) -> None:
+    with pytest.raises(ValueError, match="invalid response name"):
+        EdgeEvent.from_dict({**_edge_event_with_kind("supports"), "origin": value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("from_id", 5, "edge from_id must be an unsigned 128-bit decimal string"),
+        ("from_id", "-5", "edge from_id must be an unsigned 128-bit decimal string"),
+        ("from_id", "05", "edge from_id must be an unsigned 128-bit decimal string"),
+        ("from_id", str(1 << 128), "edge from_id must be an unsigned 128-bit decimal string"),
+        ("from_id", _ENTITY_ID, "edge from_id must be an unsigned 128-bit decimal string"),
+        ("to_id", "5", "edge to_id must be a lowercase hyphenated UUID"),
+        ("to_id", _ENTITY_ID.upper(), "edge to_id must be a lowercase hyphenated UUID"),
+        ("to_id", _ENTITY_ID.replace("-", ""), "edge to_id must be a lowercase hyphenated UUID"),
+        ("to_id", f"{{{_ENTITY_ID}}}", "edge to_id must be a lowercase hyphenated UUID"),
+        ("to_id", None, "edge to_id must be a lowercase hyphenated UUID"),
+        ("weight", "0.5", "edge weight must be a finite number"),
+        ("weight", True, "edge weight must be a finite number"),
+        ("weight", None, "edge weight must be a finite number"),
+        ("weight", float("inf"), "edge weight must be a finite number"),
+        ("weight", float("nan"), "edge weight must be a finite number"),
+        ("relation_type_id", -1, "edge relation_type_id must be an unsigned 32-bit integer"),
+        ("relation_type_id", 1 << 32, "edge relation_type_id must be an unsigned 32-bit integer"),
+        ("relation_type_id", "7", "edge relation_type_id must be an unsigned 32-bit integer"),
+        ("relation_type_id", 7.0, "edge relation_type_id must be an unsigned 32-bit integer"),
+        ("relation_type_id", True, "edge relation_type_id must be an unsigned 32-bit integer"),
+    ],
+)
+def test_an_edge_event_with_a_malformed_field_is_refused(
+    field: str, value: object, message: str
+) -> None:
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        EdgeEvent.from_dict({**_edge_event_with_kind("relation"), field: value})
+
+
+def test_an_edge_event_reads_its_relation_type_and_whole_number_weight() -> None:
+    event = EdgeEvent.from_dict(
+        {**_edge_event_with_kind("relation"), "relation_type_id": (1 << 32) - 1, "weight": 1}
+    )
+    assert (event.relation_type_id, event.weight) == ((1 << 32) - 1, 1.0)
+    assert isinstance(event.weight, float)
+
+
+def test_the_memory_edge_kinds_are_the_edge_event_kinds_without_mentions_and_relations() -> None:
+    assert set(get_args(EdgeEventKind)) - set(get_args(EdgeKind)) == {"mentions", "relation"}
+    assert set(get_args(EdgeKind)) < set(get_args(EdgeEventKind))
 
 
 @pytest.mark.parametrize(

@@ -133,7 +133,7 @@ fn a_compose_refusal_names_any_field_the_engine_locates() {
     let paths: Vec<&str> = outcomes.rows()[1..]
         .iter()
         .map(|row| match &row.outcome {
-            ComposeDisposition::Rejected(refusal) => refusal.path.as_str(),
+            ComposeDisposition::Rejected(refusal) => refusal.path().as_str(),
             ComposeDisposition::Decoded => panic!("expected a refusal"),
         })
         .collect();

@@ -29,6 +29,29 @@ class TestBorrowedShapes(unittest.TestCase):
         sdk["structs"]["ZoneOffset"]["newtype"] = "String"
         self.assertIn("Zone.offset", _compare_borrowed(manifest, sdk, {})[1][0])
 
+    def test_a_validated_string_newtype_is_a_json_string(self):
+        manifest = {"dtos": {"OpenedRoleView": {
+            "fields": [{"name": "words", "serde": {}, "shape": "opt(string)"}],
+            "serde": {},
+        }}}
+        sdk = {
+            "structs": {
+                "RefusalWords": {
+                    "kind": "validated_string_newtype",
+                    "fields": [],
+                    "serde": {"try_from": "String", "into": "String"},
+                },
+                "OpenedRoleView": {
+                    "fields": [{"name": "words", "type": "Option<RefusalWords>", "serde": {}}],
+                    "serde": {},
+                },
+            },
+            "enums": {},
+        }
+        self.assertEqual((1, []), _compare_borrowed(manifest, sdk, {}))
+        sdk["structs"]["RefusalWords"]["serde"] = {"try_from": "u32"}
+        self.assertIn("OpenedRoleView.words", _compare_borrowed(manifest, sdk, {})[1][0])
+
     def test_a_name_encoded_enum_ignores_its_native_discriminants(self):
         manifest = {"enums": {"GenericRelationSlot": {
             "serde": {"rename_all": "snake_case"},

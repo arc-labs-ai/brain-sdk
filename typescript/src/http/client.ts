@@ -1,8 +1,12 @@
 import {
   admissionDiagnosticKinds,
+  admissionReasons,
   composeReasons,
   isDiagnosticPath,
   isFactFieldPath,
+  isRefusalDetailFor,
+  readOpenedRole,
+  readRefusalDetail,
 } from "../assertion-receipt.js";
 import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
@@ -2212,8 +2216,15 @@ function checkDerivationReceipt(
     checkPage(detect.completed.findings);
   }
   if (typeof compose === "object" && "completed" in compose) {
-    const { used, unused, outcomes } = compose.completed;
+    const { used, unused, outcomes, opened } = compose.completed;
     [used, unused, outcomes].forEach(checkPage);
+    if (opened == null || !("returned" in opened)) {
+      throw new SyntaxError("missing HTTP compose opened roles");
+    }
+    checkReceiptRows(opened);
+    if (!opened.rows.every((row) => readOpenedRole(row) !== undefined)) {
+      throw new SyntaxError("invalid HTTP compose opened role");
+    }
     for (const row of outcomes.rows) {
       if (Object.keys(row).length !== 2 || !isU32(row.ordinal)) {
         throw new SyntaxError("invalid HTTP compose receipt row");
@@ -2224,9 +2235,12 @@ function checkDerivationReceipt(
       if (
         refusal == null ||
         Object.keys(outcome).length !== 1 ||
-        Object.keys(refusal).length !== 2 ||
+        Object.keys(refusal).length !== 3 ||
+        !Object.hasOwn(refusal, "detail") ||
         !composeReasons.includes(refusal.reason) ||
-        !isFactFieldPath(refusal.path)
+        !isFactFieldPath(refusal.path) ||
+        (refusal.detail !== null && readRefusalDetail(refusal.detail) === undefined) ||
+        !isRefusalDetailFor(refusal.reason, refusal.detail)
       ) {
         throw new SyntaxError("invalid HTTP compose refusal");
       }
@@ -2236,12 +2250,21 @@ function checkDerivationReceipt(
     const { outcomes, downgrades, diagnostics } = admit.completed;
     [outcomes, downgrades, diagnostics].forEach(checkPage);
     for (const { disposition } of outcomes.rows) {
+      if (!("dropped" in disposition)) continue;
+      const reason: unknown = disposition.dropped;
+      if (typeof reason === "string") {
+        if (!(admissionReasons as readonly string[]).includes(reason)) {
+          throw new SyntaxError("unknown HTTP admission reason in admission receipt");
+        }
+        continue;
+      }
       if (
-        "dropped" in disposition &&
-        typeof disposition.dropped === "object" &&
-        (disposition.dropped === null ||
-          Object.keys(disposition.dropped).length !== 1 ||
-          !composeReasons.includes(disposition.dropped.composeRejected))
+        reason === null ||
+        typeof reason !== "object" ||
+        Object.keys(reason).length !== 1 ||
+        !(composeReasons as readonly unknown[]).includes(
+          (reason as { composeRejected?: unknown }).composeRejected,
+        )
       ) {
         throw new SyntaxError("invalid HTTP composition rejection in admission receipt");
       }

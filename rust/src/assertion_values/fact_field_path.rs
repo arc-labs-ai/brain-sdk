@@ -112,6 +112,7 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
                         | ".quote"
                         | ".value"
                         | ".name"
+                        | ".description"
                         | ".kind"
                         | ".ref"
                         | ".holder"
@@ -121,6 +122,7 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
                         | ".known"
                         | ".identity"
                         | ".members"
+                        | ".same_as"
                 ) | (
                     ".circumstances",
                     "" | ".kind" | ".quote" | ".value" | ".quantity"

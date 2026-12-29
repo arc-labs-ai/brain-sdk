@@ -1,12 +1,14 @@
 //! Parsing and redacted rendering for Brain connection URLs.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use crate::client::{Auth, ClientConfig, TlsConfig};
+use crate::confidential_transport::is_loopback_host;
 use crate::error::{BrainError, Result};
 use crate::http::BrainHttpClientConfig;
+use crate::http_config::{self, HttpSettings};
 
 /// The documented environment variable used by [`BrainUrl::from_env`].
 pub const BRAIN_URL_ENV: &str = "BRAIN_URL";
@@ -203,7 +205,7 @@ impl BrainUrl {
         let namespace = parse_namespace(path)?;
         let params = Params::parse(query)?;
         let sslmode = params.sslmode.unwrap_or(SslMode::VerifyFull);
-        if sslmode == SslMode::Disable && !is_loopback(&host) {
+        if sslmode == SslMode::Disable && !is_loopback_host(&host) {
             return Err(url_err(
                 UrlErrorCode::PlaintextRemoteHost,
                 "sslmode=disable is allowed only for a loopback host",
@@ -298,7 +300,7 @@ impl BrainUrl {
         } else {
             self.host.clone()
         };
-        Ok(BrainHttpClientConfig {
+        Ok(http_config::from_settings(HttpSettings {
             api_key: self.credential,
             base_url: format!(
                 "{}://{}:{}",
@@ -311,7 +313,7 @@ impl BrainUrl {
                 self.port
             ),
             timeout: self.request_timeout.unwrap_or(crate::http::DEFAULT_TIMEOUT),
-        })
+        }))
     }
 
     fn scheme(&self) -> &'static str {
@@ -524,8 +526,4 @@ fn parse_namespace(path: Option<&str>) -> Result<Option<String>> {
         ));
     }
     Ok(Some(path.to_string()))
-}
-
-pub(crate) fn is_loopback(host: &str) -> bool {
-    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }

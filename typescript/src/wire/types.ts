@@ -3,12 +3,28 @@ import {
   type ComposeReason,
   type ComposeRefusal,
   type FactFieldPath,
+  type OpenedRole,
+  type RefusalDetail,
   admissionDiagnosticKinds,
+  admissionReasons,
   composeReasons,
   isDiagnosticPath,
   isFactFieldPath,
+  isRefusalDetailFor,
+  readOpenedRole,
+  readRefusalDetail,
 } from "../assertion-receipt.js";
-export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
+export type {
+  ComposeReason,
+  ComposeRefusal,
+  DesignationFailure,
+  FactFieldPath,
+  LinkFailure,
+  OpenedRole,
+  PlacementFailure,
+  ReferentKey,
+  RefusalDetail,
+} from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 import type {
   RecallTraceAdmission,
@@ -284,6 +300,10 @@ export enum EdgeKindWire {
   PartOf = 7,
   /** The source states a newer value of a fact the target stated. */
   Supersedes = 8,
+  /** The target is the next memory of the source's thread: the same subject's
+   * events, the same fact, or the same relation between the same two
+   * entities. */
+  ContinuedBy = 9,
 }
 
 /** FORGET disposition: a recoverable soft tombstone or an immediate hard zeroing of the slot. */
@@ -1518,6 +1538,21 @@ export interface SpaceStatusResponse {
   /** Memories queued for consolidation, including those a running pass holds until it commits. */
   consolidationPending: bigint;
   failedWrites: bigint;
+  /** Open entities waiting under the identity keys their referring roles
+   * carried; each resolves whenever identity arrives for one of its keys.
+   * Neither verdict waits for them. */
+  openReferences: bigint;
+  /** Open references with a review proposal pending against the confirmed
+   * entities holding their key. Neither verdict waits for them. */
+  ambiguousReferences: bigint;
+  /** Referring roles the space's current publications keep as their words
+   * because they carry no key any identity could resolve. They never become
+   * entities and close only when the memory publishes again without them or
+   * is forgotten. Neither verdict waits for them. */
+  unkeyedReferences: bigint;
+  /** Facts refused when they were composed, such as a malformed extraction.
+   * They are not failed writes. */
+  refusedFacts: bigint;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
   schemaRederivation: SchemaRederivationStatus;
@@ -1622,6 +1657,10 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["temporal_edges_pending", p.temporalEdgesPending],
       ["consolidation_pending", p.consolidationPending],
       ["failed_writes", p.failedWrites],
+      ["open_references", p.openReferences],
+      ["ambiguous_references", p.ambiguousReferences],
+      ["unkeyed_references", p.unkeyedReferences],
+      ["refused_facts", p.refusedFacts],
       ["first_failure", p.firstFailure === null ? null : encodeStatusFailure(p.firstFailure)],
       ["latest_failure", p.latestFailure === null ? null : encodeStatusFailure(p.latestFailure)],
       ["schema_rederivation", encodeSchemaRederivation(p.schemaRederivation)],
@@ -1650,6 +1689,10 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     temporalEdgesPending: asU64(field(m, "temporal_edges_pending")),
     consolidationPending: asU64(field(m, "consolidation_pending")),
     failedWrites: asU64(field(m, "failed_writes")),
+    openReferences: asU64(field(m, "open_references")),
+    ambiguousReferences: asU64(field(m, "ambiguous_references")),
+    unkeyedReferences: asU64(field(m, "unkeyed_references")),
+    refusedFacts: asU64(field(m, "refused_facts")),
     firstFailure: asOpt(field(m, "first_failure"), decodeStatusFailure),
     latestFailure: asOpt(field(m, "latest_failure"), decodeStatusFailure),
     schemaRederivation: decodeSchemaRederivation(field(m, "schema_rederivation")),
@@ -4209,20 +4252,6 @@ const composeFailures = [
   "declined",
 ] as const;
 const admitFailures = ["deferred", "deadline", "stale_attempt", "owner_refused"] as const;
-const admissionReasons = [
-  "invalid_citation",
-  "invalid_reference",
-  "cyclic_reference",
-  "invalid_role_shape",
-  "incompatible_value",
-  "invalid_assertion",
-  "duplicate_identity",
-  "out_of_scope_reference",
-  "stale_reference",
-  "invalid_link",
-  "invalid_time_anchor",
-  "invalid_quantity_reference",
-] as const;
 const downgradeReasons = [
   "missing_entity_evidence",
   "incompatible_entity_evidence",
@@ -4276,6 +4305,9 @@ export type ComposeReceiptView<
     used: Spans;
     unused: Spans;
     outcomes: Outcomes;
+    /** The referring roles decoded facts kept open: at most 64 rows and their
+     * total, in the same shape on an inspect receipt. */
+    opened: ReceiptRows<OpenedRole>;
   },
   (typeof composeFailures)[number]
 >;
@@ -4378,9 +4410,10 @@ function encodeComposeReceiptRow(value: ComposeReceiptRowView): Map<string, unkn
       ? "decoded"
       : tagged(
           "rejected",
-          new Map([
+          new Map<string, unknown>([
             ["reason", outcome.reason],
             ["path", outcome.path],
+            ["detail", outcome.detail === null ? null : encodeRefusalDetail(outcome.detail)],
           ]),
         );
   return new Map<string, unknown>([
@@ -4396,11 +4429,62 @@ function decodeComposeReceiptRow(value: unknown): ComposeReceiptRowView {
   if (outcome === "decoded") return { ordinal, outcome: { kind: "decoded" } };
   const [kind, raw] = asTagged(outcome);
   if (kind !== "rejected") throw new CborError("unknown compose outcome variant");
-  const refusal = closedMap(raw, ["reason", "path"]);
+  const refusal = closedMap(raw, ["reason", "path", "detail"]);
   const reason = asTextEnum(field(refusal, "reason"), composeReasons);
   const path = field(refusal, "path");
   if (!isFactFieldPath(path)) throw new CborError("invalid compose fact field path");
-  return { ordinal, outcome: { kind, reason, path } };
+  const detail = decodeRefusalDetail(field(refusal, "detail"));
+  if (!isRefusalDetailFor(reason, detail)) {
+    throw new CborError("a refusal detail belongs exactly to invalid_reference");
+  }
+  return { ordinal, outcome: { kind, reason, path, detail } };
+}
+
+function encodeRefusalDetail(detail: RefusalDetail): Map<string, unknown> {
+  return detail.kind === "role"
+    ? new Map<string, unknown>([
+        ["kind", detail.kind],
+        ["relation", detail.relation],
+        ["slot", detail.slot],
+        ["label", detail.label],
+        ["words", detail.words],
+        ["cause", detail.cause],
+      ])
+    : new Map<string, unknown>([
+        ["kind", detail.kind],
+        ["relation", detail.relation],
+        ["cause", detail.cause],
+      ]);
+}
+
+function plainObject(value: unknown): unknown {
+  return value instanceof Map ? Object.fromEntries(value) : value;
+}
+
+function decodeRefusalDetail(value: unknown): RefusalDetail | null {
+  if (value === null) return null;
+  const detail = readRefusalDetail(plainObject(asMap(value)));
+  if (detail === undefined) throw new CborError("invalid compose refusal detail");
+  return detail;
+}
+
+function encodeOpenedRole(row: OpenedRole): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["ordinal", row.ordinal],
+    ["path", row.path],
+    ["slot", row.slot],
+    ["label", row.label],
+    ["key", row.key],
+    ["words", row.words],
+    ["cause", row.cause],
+  ]);
+}
+
+function decodeOpenedRole(value: unknown): OpenedRole {
+  const m = closedMap(value, ["ordinal", "path", "slot", "label", "key", "words", "cause"]);
+  const row = readOpenedRole({ ...Object.fromEntries(m), ordinal: asU32(field(m, "ordinal")) });
+  if (row === undefined) throw new CborError("invalid opened role");
+  return row;
 }
 
 function encodeAdmitReceiptRow(value: AdmitReceiptRowView): Map<string, unknown> {
@@ -4490,6 +4574,7 @@ function encodeDerivationReceipt(value: DerivationReceiptView): Map<string, unkn
             ["used", encodeReceiptRows(completed.used, (id) => id)],
             ["unused", encodeReceiptRows(completed.unused, (id) => id)],
             ["outcomes", encodeReceiptRows(completed.outcomes, encodeComposeReceiptRow)],
+            ["opened", encodeReceiptRows(completed.opened, encodeOpenedRole)],
           ]),
       ),
     ],
@@ -4519,6 +4604,7 @@ function decodeDerivationReceipt(value: unknown): DerivationReceiptView {
       used: decodeReceiptRows(field(completed, "used"), (id) => asU32(id)),
       unused: decodeReceiptRows(field(completed, "unused"), (id) => asU32(id)),
       outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeComposeReceiptRow),
+      opened: decodeReceiptRows(field(completed, "opened"), decodeOpenedRole),
     })),
     admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
       outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeAdmitReceiptRow),
@@ -4597,6 +4683,7 @@ function encodeInspectReceipt(value: InspectReceiptView): Map<string, unknown> {
             ["used", encodeInspectPage(completed.used, (id) => id)],
             ["unused", encodeInspectPage(completed.unused, (id) => id)],
             ["outcomes", encodeInspectPage(completed.outcomes, encodeComposeReceiptRow)],
+            ["opened", encodeReceiptRows(completed.opened, encodeOpenedRole)],
           ]),
       ),
     ],
@@ -4626,6 +4713,7 @@ function decodeInspectReceipt(value: unknown): InspectReceiptView {
       used: decodeInspectPage(field(completed, "used"), (id) => asU32(id)),
       unused: decodeInspectPage(field(completed, "unused"), (id) => asU32(id)),
       outcomes: decodeInspectPage(field(completed, "outcomes"), decodeComposeReceiptRow),
+      opened: decodeReceiptRows(field(completed, "opened"), decodeOpenedRole),
     })),
     admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
       outcomes: decodeInspectPage(field(completed, "outcomes"), decodeAdmitReceiptRow),
@@ -11961,7 +12049,7 @@ function decodeGraphStatementRef(value: unknown): GraphStatementRef {
 }
 
 /** One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement,
- * 3 = Mentions, 4..=12 = the memory↔memory kinds (`4 + EdgeKindWire`). */
+ * 3 = Mentions, 4..=13 = the memory↔memory kinds (`4 + EdgeKindWire`). */
 export enum GraphEdgeKindWire {
   Relation = 0,
   Fact = 1,
@@ -11976,6 +12064,8 @@ export enum GraphEdgeKindWire {
   References = 10,
   PartOf = 11,
   Supersedes = 12,
+  /** Label `"continued_by"`. */
+  ContinuedBy = 13,
 }
 
 export interface GraphEdge {

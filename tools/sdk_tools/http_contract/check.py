@@ -15,6 +15,7 @@ from sdk_tools.protocol.gate import (
     rust_declarations,
 )
 from sdk_tools.protocol.process import diagnose
+from sdk_tools.protocol.binding_sources import is_validated_string
 from sdk_tools.protocol.provenance import read_provenance
 from sdk_tools.protocol.wire_projection import encoded_type, tuple_member, type_parts
 from sdk_tools.shared import SDK_ROOT, camel_to_snake
@@ -122,6 +123,8 @@ def _compare_borrowed(manifest: dict, sdk: dict, pinned: dict) -> tuple[int, lis
     aliases = {
         **sdk.get("aliases", {}),
         **{name: entry["newtype"] for name, entry in sdk["structs"].items() if "newtype" in entry},
+        # A validated String newtype is a JSON string.
+        **{name: "String" for name, entry in sdk["structs"].items() if is_validated_string(entry)},
     }
     names = sdk["structs"].keys() | sdk["enums"].keys()
     names |= pinned.get("structs", {}).keys() | pinned.get("enums", {}).keys()

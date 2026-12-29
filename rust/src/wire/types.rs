@@ -157,6 +157,10 @@ pub enum EdgeKindWire {
     PartOf = 7,
     /// The source states a newer value of a fact the target stated.
     Supersedes = 8,
+    /// The target is the next memory of the source's thread: the same
+    /// subject's events, the same fact, or the same relation between the same
+    /// two entities.
+    ContinuedBy = 9,
 }
 
 /// Soft tombstone vs. hard erase. Integer discriminant on the wire.
@@ -659,7 +663,7 @@ impl WaitMode {
 pub struct EncodeRequest {
     pub text: String,
     pub session_id: WireSessionId,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_context: Option<SourceContext>,
@@ -713,7 +717,7 @@ pub struct EncodeVectorDirectRequest {
     pub kind: MemoryKindWire,
     pub salience_hint: f32,
     pub edges: Vec<EdgeRequest>,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     pub deduplicate: bool,
     /// Effective identity this direct-vector encode runs as. `None` (omitted on the
@@ -1159,7 +1163,7 @@ pub struct InspectStatementWire {
     pub valid_to: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertion_times: Vec<CitedAssertionTime>,
-    #[serde(with = "super::cbor::opt_byte_array16")]
+    #[serde(with = "super::opt_byte_array16")]
     pub superseded_by: Option<WireUuid>,
     pub templated_questions: Vec<String>,
 }
@@ -1739,7 +1743,7 @@ pub struct ClaimView {
     /// literal. `object_label` alone cannot answer "is this an entity?", and
     /// guessing from the label invents links for a literal whose text happens
     /// to equal an entity's name.
-    #[serde(default, with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(default, with = "crate::wire::opt_byte_array16")]
     pub object_entity_id: Option<WireUuid>,
     /// The typed literal the claim states — a `Time` (`"T09:30"`), text, an
     /// amount — so a caller compares values by type, never by the label;
@@ -1823,7 +1827,7 @@ pub struct RecallRequest {
     #[serde(
         skip_serializing_if = "Option::is_none",
         default,
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub entity: Option<WireUuid>,
     /// Selects current memories when omitted.
@@ -1834,7 +1838,7 @@ pub struct RecallRequest {
     #[serde(default = "recall_graph_default")]
     pub include_graph: bool,
     pub include_text: bool,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
     /// carries a populated `trace: RecallTrace`; when `false` (the default)
@@ -2149,13 +2153,13 @@ pub struct RecallTraceHopPath {
     pub seed: WireMemoryId,
     /// The seed's statement binding the entity; `None` when the seed binds it
     /// by mention only.
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub r1: Option<WireUuid>,
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity: WireUuid,
     /// The target's statement binding the entity; `None` when the target is
     /// reached through a mention or a witnessed spelling.
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub r2: Option<WireUuid>,
     pub target: WireMemoryId,
     /// The seed's fused score times the cue's similarity to the target's
@@ -2920,7 +2924,7 @@ pub struct EnrichedStatement {
     /// The object's entity id when the object IS an entity; `None` for a
     /// literal value.
     ///
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub object_entity_id: Option<[u8; 16]>,
     pub confidence: f32,
     /// Whether the source affirms the statement or denies it. A `Negative`
@@ -2957,7 +2961,7 @@ pub struct EnrichedRelation {
 pub struct ForgetRequest {
     pub memory_id: WireMemoryId,
     pub mode: ForgetMode,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this forget runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
@@ -2987,7 +2991,7 @@ pub struct LinkRequest {
     pub kind: EdgeKindWire,
     /// `[0, 1]` for most kinds; `[-1, 1]` for `Contradicts`.
     pub weight: f32,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this link runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
@@ -3015,7 +3019,7 @@ pub struct UnlinkRequest {
     pub source: WireMemoryId,
     pub target: WireMemoryId,
     pub kind: EdgeKindWire,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this unlink runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
@@ -3099,7 +3103,7 @@ pub struct MemoryListRequest {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub speaker: Option<String>,
     #[serde(
-        with = "crate::wire::cbor::opt_byte_array16",
+        with = "crate::wire::opt_byte_array16",
         default,
         skip_serializing_if = "Option::is_none"
     )]
@@ -3334,7 +3338,7 @@ pub struct MemorySourceWire {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub key_id: Option<WireUuid>,
 }
@@ -3419,7 +3423,7 @@ pub struct MemoryHistoryEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub object_id: Option<WireUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3428,7 +3432,7 @@ pub struct MemoryHistoryEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub actor: Option<WireUuid>,
     /// Absent when the change recorded no actor.
@@ -3744,7 +3748,7 @@ pub struct MemoryFeedbackItem {
     pub verdict: FeedbackVerdictWire,
     /// The claim the verdict is about, when the caller can name one.
     #[serde(
-        with = "crate::wire::cbor::opt_byte_array16",
+        with = "crate::wire::opt_byte_array16",
         default,
         skip_serializing_if = "Option::is_none"
     )]
@@ -3851,7 +3855,7 @@ impl MemoryFeedbackRequest {
 #[serde(deny_unknown_fields)]
 struct MemoryFeedbackRequestFields {
     #[serde(
-        with = "crate::wire::cbor::opt_byte_array16",
+        with = "crate::wire::opt_byte_array16",
         default,
         skip_serializing_if = "Option::is_none"
     )]
@@ -4084,13 +4088,16 @@ pub enum GraphEdgeKindWire {
     References = 10,
     PartOf = 11,
     Supersedes = 12,
+    /// The target is the next memory of the source's thread; `label` is
+    /// `"continued_by"`.
+    ContinuedBy = 13,
 }
 
 /// One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement,
-/// 3 = Mentions, 4..=12 = the memory↔memory builtin kinds in `EdgeKind` order
+/// 3 = Mentions, 4..=13 = the memory↔memory builtin kinds in `EdgeKind` order
 /// (`4 + EdgeKind as u8`), i.e. 4 = Caused, 5 = FollowedBy, 6 = DerivedFrom,
 /// 7 = SimilarTo, 8 = Contradicts, 9 = Supports, 10 = References, 11 = PartOf,
-/// 12 = Supersedes.
+/// 12 = Supersedes, 13 = ContinuedBy.
 /// Relation edges carry their projection identity and all three qualifiers;
 /// `Fact` and `HasStatement` edges carry the statement they project.
 #[derive(Clone, Debug, PartialEq)]
@@ -4276,7 +4283,7 @@ pub struct PlanRequest {
     pub budget: PlanBudget,
     pub strategy_hint: Option<PlanStrategy>,
     pub session_filter: Option<Vec<WireSessionId>>,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
     /// carries a populated `trace: PlanTrace` describing every node the
@@ -4418,7 +4425,7 @@ pub struct ReasonRequest {
     pub session_filter: Option<Vec<WireSessionId>>,
     pub max_inferences: u32,
     pub budget_wall_time_ms: u32,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
     /// carries a populated `trace: ReasonTrace` describing the full
@@ -5612,7 +5619,7 @@ pub struct FusionConfigWire {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryRequest {
     pub text: String,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub entity_anchor: Option<WireUuid>,
     pub kind_filter: Vec<u8>,
     pub predicate_filter: Vec<String>,
@@ -6063,9 +6070,9 @@ pub struct EdgeEventPayload {
     /// `Some(_)` for typed-relation events.
     pub relation_type_id: Option<u32>,
     pub weight: f32,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub relation_id: Option<WireUuid>,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::opt_byte_array16")]
     pub superseded_relation_id: Option<WireUuid>,
     /// `0` = EXPLICIT, `1` = AUTO_DERIVED.
     pub origin: u8,
@@ -8178,6 +8185,21 @@ pub struct SpaceStatusResponse {
     /// holds until it commits.
     pub consolidation_pending: u64,
     pub failed_writes: u64,
+    /// Open entities waiting under the identity keys their referring roles
+    /// carried. Each resolves whenever identity arrives for one of its keys;
+    /// neither verdict waits for them.
+    pub open_references: u64,
+    /// Open references with a review proposal pending against the
+    /// confirmed entities holding their key. Neither verdict waits for them.
+    pub ambiguous_references: u64,
+    /// Referring roles the space's current publications keep as their words
+    /// because they carry no key any identity could resolve. They never
+    /// become entities and close only when the memory publishes again
+    /// without them or is forgotten; neither verdict waits for them.
+    pub unkeyed_references: u64,
+    /// Facts refused when they were composed, such as a malformed
+    /// extraction. They are not failed writes.
+    pub refused_facts: u64,
     pub first_failure: Option<SpaceStatusFailure>,
     pub latest_failure: Option<SpaceStatusFailure>,
     pub schema_rederivation: SchemaRederivationStatus,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::error::INSECURE_TRANSPORT_MESSAGE;
+use crate::confidential_transport::INSECURE_TRANSPORT_MESSAGE;
 use crate::transport::{read_frame, write_frame};
 use crate::wire::cbor::from_cbor_prefix;
 use crate::wire::frame::{Frame, FLAG_EOS};

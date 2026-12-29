@@ -57,6 +57,10 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         temporal_edges_pending: 0,
         consolidation_pending: 5,
         failed_writes: u64::from(failed),
+        open_references: 2,
+        ambiguous_references: 1,
+        unkeyed_references: 3,
+        refused_facts: 4,
         first_failure: failure.clone(),
         latest_failure: failure,
         schema_rederivation: SchemaRederivationStatus {
@@ -745,4 +749,65 @@ async fn status_wait_contract_native_resume() {
     })
     .await
     .expect("finite subscriptions");
+}
+
+#[test]
+fn native_space_status_carries_resolution_counts_without_touching_either_verdict() {
+    let mut status = snapshot(2, false);
+    status.settled = true;
+    status.quiescent = true;
+    status.open_references = u64::MAX;
+    status.ambiguous_references = 1 << 32;
+    status.unkeyed_references = 1 << 33;
+    status.refused_facts = 24;
+    let bytes = to_cbor_bytes(&status);
+    let decoded: SpaceStatusResponse = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(decoded, status);
+    assert!(decoded.settled && decoded.quiescent);
+    assert_eq!(decoded.failed_writes, 0, "resolution counts never fold in");
+    let raw: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    let keys: Vec<&str> = raw
+        .as_map()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, _)| key.as_text())
+        .collect();
+    let at = |name: &str| keys.iter().position(|key| *key == name).unwrap();
+    assert!(at("failed_writes") < at("open_references"));
+    assert!(at("open_references") < at("ambiguous_references"));
+    assert!(at("ambiguous_references") < at("unkeyed_references"));
+    assert!(at("unkeyed_references") < at("refused_facts"));
+    assert!(at("refused_facts") < at("first_failure"));
+    for field in [
+        "open_references",
+        "ambiguous_references",
+        "unkeyed_references",
+        "refused_facts",
+    ] {
+        let mut missing = raw.clone();
+        missing
+            .as_map_mut()
+            .unwrap()
+            .retain(|(key, _)| key.as_text() != Some(field));
+        assert!(
+            from_cbor_bytes::<SpaceStatusResponse>(&to_cbor_bytes(&missing)).is_err(),
+            "{field}"
+        );
+        for wrong in [
+            ciborium::value::Value::Text("3".into()),
+            ciborium::value::Value::Integer((-1).into()),
+            ciborium::value::Value::Null,
+        ] {
+            let mut retyped = raw.clone();
+            for (key, value) in retyped.as_map_mut().unwrap() {
+                if key.as_text() == Some(field) {
+                    *value = wrong.clone();
+                }
+            }
+            assert!(
+                from_cbor_bytes::<SpaceStatusResponse>(&to_cbor_bytes(&retyped)).is_err(),
+                "{field} as {wrong:?}"
+            );
+        }
+    }
 }

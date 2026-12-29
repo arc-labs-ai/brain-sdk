@@ -1704,3 +1704,29 @@ async fn txn_verbs_over_connection() {
     client.close().await.expect("bye");
     server.await.expect("server task");
 }
+
+#[test]
+fn a_thread_continuation_is_the_tenth_memory_edge_kind_and_the_last() {
+    use brain_db_sdk::wire::types::{EdgeKindWire, GraphEdgeKindWire};
+
+    assert_eq!(
+        from_cbor_bytes::<EdgeKindWire>(&to_cbor_bytes(&9_u8)).unwrap(),
+        EdgeKindWire::ContinuedBy
+    );
+    assert_eq!(
+        to_cbor_bytes(&EdgeKindWire::ContinuedBy),
+        to_cbor_bytes(&9_u8)
+    );
+    assert!(from_cbor_bytes::<EdgeKindWire>(&to_cbor_bytes(&10_u8)).is_err());
+
+    assert_eq!(
+        from_cbor_bytes::<GraphEdgeKindWire>(&to_cbor_bytes(&13_u8)).unwrap(),
+        GraphEdgeKindWire::ContinuedBy
+    );
+    assert_eq!(
+        GraphEdgeKindWire::ContinuedBy as u8,
+        4 + EdgeKindWire::ContinuedBy as u8,
+        "graph memory-edge kinds keep the memory-edge order"
+    );
+    assert!(from_cbor_bytes::<GraphEdgeKindWire>(&to_cbor_bytes(&14_u8)).is_err());
+}

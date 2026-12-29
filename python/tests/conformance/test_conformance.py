@@ -704,7 +704,7 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
     assert receipt.detect == {"failed": "deferred"}
     assert isinstance(receipt.compose, dict) and "completed" in receipt.compose
     assert receipt.compose["completed"]["outcomes"].rows[1]["outcome"] == {
-        "rejected": {"reason": "malformed_time", "path": "facts[1].time.value"}
+        "rejected": {"reason": "malformed_time", "path": "facts[1].time.value", "detail": None}
     }
     assert isinstance(receipt.admit, dict) and "completed" in receipt.admit
     diagnostics = receipt.admit["completed"]["diagnostics"]
@@ -765,6 +765,33 @@ def test_write_receipts_refuse_old_rows_and_invalid_paths(
     payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
     receipt = payload["assertion_inspect"]["receipt"]
     receipt[stage]["completed"][section]["rows"][index] = row
+    with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body"):
+        decode_payload(t.MemoryInspectResponse, to_cbor(payload))
+
+
+def test_a_fact_refused_as_a_self_relation_decodes_as_a_dropped_admission() -> None:
+    # Ledger "Halvorsen Freight invoiced Halvorsen Freight", both roles citing
+    # the first mention: the fact is dropped as a self relation.
+    corpus = (CORPUS.parent / "write-receipt-inspect.bin").read_bytes()
+    raw = from_cbor(corpus)
+    row = raw["assertion_inspect"]["receipt"]["admit"]["completed"]["outcomes"]["rows"][0]
+    admitted = to_cbor(row)
+    assert corpus.count(admitted) == 1
+    row["disposition"] = {"dropped": "self_relation"}
+    encoded = corpus.replace(admitted, to_cbor(row))
+    inspected = decode_payload(t.MemoryInspectResponse, encoded)
+    receipt = inspected.assertion_inspect.receipt
+    assert receipt.admit["completed"]["outcomes"].rows[0]["disposition"] == {
+        "dropped": "self_relation"
+    }
+    assert encode_payload(inspected) == encoded
+
+
+@pytest.mark.parametrize("reason", ["self_reference", "SelfRelation", "", 13])
+def test_an_admission_dropped_for_an_unknown_reason_is_refused(reason: object) -> None:
+    payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    outcomes = payload["assertion_inspect"]["receipt"]["admit"]["completed"]["outcomes"]
+    outcomes["rows"][0]["disposition"] = {"dropped": reason}
     with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body"):
         decode_payload(t.MemoryInspectResponse, to_cbor(payload))
 
@@ -857,7 +884,7 @@ def test_recurrence_repairs_require_their_time_path(kind: str, path: str) -> Non
         decode_diagnostic_path(kind, None)
 
 
-def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() -> None:
+def test_a_speech_act_refusal_and_an_ignored_agent_designation_carry_their_paths() -> None:
     from brain_db_sdk._assertion_receipt import (
         AdmissionDiagnosticKind,
         ComposeReason,
@@ -866,13 +893,15 @@ def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() ->
     )
 
     assert "speech_act" in get_args(ComposeReason)
-    assert "unresolved_reference" in get_args(AdmissionDiagnosticKind)
+    assert "agent_designation_ignored" in get_args(AdmissionDiagnosticKind)
+    assert "unresolved_reference" not in get_args(AdmissionDiagnosticKind)
     assert decode_fact_field_path("facts[0].speech_act") == "facts[0].speech_act"
-    assert decode_diagnostic_path("unresolved_reference", "facts[0].roles[1].ref") == (
-        "facts[0].roles[1].ref"
+    # Chat "I moved to Lisbon" by Velk, `I` labelled speaker and named `Velk`.
+    assert decode_diagnostic_path("agent_designation_ignored", "facts[1].roles[0].name") == (
+        "facts[1].roles[0].name"
     )
     with pytest.raises(ValueError, match="invalid compose fact field path"):
-        decode_diagnostic_path("unresolved_reference", None)
+        decode_diagnostic_path("agent_designation_ignored", None)
 
 
 def _inspect_receipt_with_compose_path(path: str) -> bytes:
@@ -911,7 +940,7 @@ def test_compose_paths_follow_the_engine_field_grammar(path: str) -> None:
     compose = view.receipt.compose
     assert isinstance(compose, dict) and "completed" in compose
     assert compose["completed"]["outcomes"].rows[1]["outcome"] == {
-        "rejected": {"reason": "malformed_time", "path": path}
+        "rejected": {"reason": "malformed_time", "path": path, "detail": None}
     }
     reencoded = encode_payload(inspected)
     assert from_cbor(reencoded) == from_cbor(encoded)
@@ -1316,6 +1345,10 @@ def test_schema_rederivation_status_round_trip(
             "temporal_edges_pending": 0,
             "consolidation_pending": 0,
             "failed_writes": 0,
+            "open_references": 0,
+            "ambiguous_references": 0,
+            "unkeyed_references": 0,
+            "refused_facts": 0,
             "first_failure": None,
             "latest_failure": None,
             "schema_rederivation": {
@@ -1522,6 +1555,7 @@ def _inspect_page_sequence(repeat=False):
                     "used": used,
                     "unused": t.InspectPage([], 0),
                     "outcomes": t.InspectPage([], 0),
+                    "opened": {"rows": [], "total": 0, "returned": 0},
                 }
             },
         )

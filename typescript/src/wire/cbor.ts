@@ -96,6 +96,10 @@ const MAJOR_NEGINT = 1;
 const MAJOR_BYTES = 2;
 const CHUNKED_BYTES = 0x5f;
 const BREAK = 0xff;
+
+// A text string keeps a leading byte-order mark: it is a character of the
+// value, not an encoding marker.
+const BOM_KEEPING_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 const MAJOR_TEXT = 3;
 const MAJOR_ARRAY = 4;
 const MAJOR_MAP = 5;
@@ -379,19 +383,40 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
   },
 };
 
+/** Bytes a definite-length CBOR head takes, from its initial byte. */
+function headLength(initial: number): number {
+  const info = initial & 0x1f;
+  if (info < 24) return 1;
+  return 1 + (1 << (info - 24));
+}
+
 /**
- * The cborg tokenizer, with wire float and chunked byte-string handling.
+ * The cborg tokenizer, with wire float, chunked byte-string and
+ * byte-order-mark handling.
  *
  * Each float on the wire decodes to its own `CborFloat`; two equal floats in
- * different positions are never the same object.
+ * different positions are never the same object. A text string that begins
+ * with U+FEFF decodes with that character kept.
  */
 class WireTokenizer extends Tokenizer {
   override next(): Token {
-    if (this.data[this.pos()] === CHUNKED_BYTES) return this.chunkedBytes();
+    const start = this.pos();
+    const initial = this.data[start];
+    if (initial === CHUNKED_BYTES) return this.chunkedBytes();
     const token = super.next();
     if (Type.equals(token.type, Type.float)) {
       // cborg builds a fresh token for every float, so it is safe to rewrap.
       token.value = new CborFloat(token.value as number);
+    } else if (
+      initial !== undefined &&
+      initial >> 5 === MAJOR_TEXT &&
+      (initial & 0x1f) < 28 &&
+      Type.equals(token.type, Type.string)
+    ) {
+      const text = this.data.subarray(start + headLength(initial), this.pos());
+      if (text[0] === 0xef && text[1] === 0xbb && text[2] === 0xbf) {
+        token.value = BOM_KEEPING_UTF8.decode(text);
+      }
     }
     return token;
   }

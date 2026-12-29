@@ -61,6 +61,10 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
     temporalEdgesPending: 0n,
     consolidationPending: 5n,
     failedWrites: failed ? 1n : 0n,
+    openReferences: 3n,
+    ambiguousReferences: 2n,
+    unkeyedReferences: 4n,
+    refusedFacts: 1n,
     firstFailure: failed ? failure : null,
     latestFailure: failed ? failure : null,
     schemaRederivation: {

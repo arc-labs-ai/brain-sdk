@@ -280,38 +280,6 @@ pub mod opt_vec_byte_array16 {
     }
 }
 
-/// Serde adapter for `Option<[u8; 16]>`, encoding the `Some` payload as a
-/// CBOR byte string (major type 2) rather than an array of `u8`.
-///
-/// `serde_bytes` cannot reach through `Option`: applied to an
-/// `Option<[u8; 16]>` field it serializes the inner array element-wise,
-/// producing a CBOR array. Routing the inner array through
-/// `serde_bytes::Bytes` keeps a present id a single 16-byte byte string,
-/// so every wire id has one encoding regardless of how it is wrapped. Use
-/// via `#[serde(with = "opt_byte_array16")]`.
-pub(crate) mod opt_byte_array16 {
-    use serde::de::Deserializer;
-
-    pub(crate) fn serialize<S>(v: &Option<[u8; 16]>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::ser::Serializer,
-    {
-        match v {
-            None => serializer.serialize_none(),
-            Some(id) => serializer.serialize_some(serde_bytes::Bytes::new(id)),
-        }
-    }
-
-    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<[u8; 16]>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        use serde::Deserialize as _;
-        let id = Option::<super::ByteArray16>::deserialize(deserializer)?;
-        Ok(id.map(|super::ByteArray16(id)| id))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,7 +9,6 @@
 //! drains exactly the frame's bytes once one decodes — leaving any trailing
 //! bytes (the start of the next frame) in the buffer.
 
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -37,23 +36,10 @@ pub enum BrainStream {
         /// Byte stream connected to the in-process server.
         stream: tokio::io::DuplexStream,
         /// Simulated connected peer IP address.
-        peer: IpAddr,
+        peer: std::net::IpAddr,
         /// Whether the simulated connection negotiated TLS.
         tls: bool,
     },
-}
-
-impl BrainStream {
-    pub(crate) fn allows_provider_keys(&self) -> bool {
-        match self {
-            Self::Tls(_) => true,
-            Self::Plain(stream) => stream
-                .peer_addr()
-                .is_ok_and(|peer| is_loopback_ip(peer.ip())),
-            #[cfg(test)]
-            Self::Mock { peer, tls, .. } => *tls || is_loopback_ip(*peer),
-        }
-    }
 }
 
 impl AsyncRead for BrainStream {
@@ -102,11 +88,6 @@ impl AsyncWrite for BrainStream {
             Self::Mock { stream, .. } => Pin::new(stream).poll_shutdown(cx),
         }
     }
-}
-
-fn is_loopback_ip(ip: IpAddr) -> bool {
-    ip.is_loopback()
-        || matches!(ip, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()))
 }
 
 /// Serialize `frame` and write all its bytes to `stream`.

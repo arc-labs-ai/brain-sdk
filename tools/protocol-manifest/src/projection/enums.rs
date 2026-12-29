@@ -1,16 +1,57 @@
 use super::attributes::{SerdeAttributes, SerdeProjection};
+use super::codec_functions::CodecFunctions;
 use super::conversions::{has_conversion, StructIndex};
 use super::opcodes::{discriminant, record_discriminant};
 use super::types::{project_field, render_payload, render_type};
 use super::{FileProjection, Object};
 use quote::ToTokens;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Field, Fields, ItemEnum, Meta, Token};
+use syn::{Attribute, Field, Fields, FieldsUnnamed, ItemEnum, LitStr, Meta, Token};
 
-fn named_variant_field(field: &Field, metadata: Object) -> Value {
+fn named_variant_field(
+    field: &Field,
+    mut metadata: Object,
+    index: &StructIndex<'_>,
+    codecs: &CodecFunctions<'_>,
+) -> Value {
     let name = field.ident.as_ref().expect("named field").to_string();
-    project_field(name, render_type(&field.ty), metadata)
+    let ty = match codecs.encoded_struct(&field.attrs, index) {
+        Some(encoded) => {
+            metadata.remove("serialize_with");
+            encoded
+        }
+        None => render_type(&field.ty),
+    };
+    project_field(name, ty, metadata)
+}
+
+/// A tuple variant's members as written, except that a member whose local
+/// codec pair goes through a local struct is that struct.
+fn tuple_payload(
+    fields: &FieldsUnnamed,
+    index: &StructIndex<'_>,
+    codecs: &CodecFunctions<'_>,
+    literals: &HashMap<usize, LitStr>,
+) -> String {
+    let encoded: Vec<_> = fields
+        .unnamed
+        .iter()
+        .map(|field| codecs.encoded_struct(&field.attrs, index))
+        .collect();
+    if encoded.iter().all(Option::is_none) {
+        return render_payload(fields.unnamed.to_token_stream(), literals);
+    }
+    fields
+        .unnamed
+        .iter()
+        .zip(encoded)
+        .map(|(field, encoded)| {
+            encoded.unwrap_or_else(|| render_payload(field.to_token_stream(), literals))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn enum_metadata(attrs: &[Attribute]) -> syn::Result<(&'static str, Option<String>)> {
@@ -78,6 +119,7 @@ pub fn project_enum<'a>(
     item: &'a ItemEnum,
     wire_helpers: bool,
     index: &StructIndex<'a>,
+    codecs: &CodecFunctions<'a>,
     attributes: &'a SerdeAttributes<'a>,
     result: &mut FileProjection,
 ) -> syn::Result<()> {
@@ -103,10 +145,7 @@ pub fn project_enum<'a>(
             Fields::Unnamed(fields) => {
                 entry.insert(
                     "payload".into(),
-                    json!(render_payload(
-                        fields.unnamed.to_token_stream(),
-                        serde.with_literals()
-                    )),
+                    json!(tuple_payload(fields, index, codecs, serde.with_literals())),
                 );
             }
             Fields::Named(fields) => {
@@ -114,7 +153,7 @@ pub fn project_enum<'a>(
                     .named
                     .iter()
                     .zip(attrs)
-                    .map(|(field, attrs)| named_variant_field(field, attrs))
+                    .map(|(field, attrs)| named_variant_field(field, attrs, index, codecs))
                     .collect();
                 entry.insert("struct".into(), json!(projected));
             }

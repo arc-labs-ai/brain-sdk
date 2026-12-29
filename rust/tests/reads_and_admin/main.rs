@@ -580,6 +580,8 @@ async fn inspect_pages(repeat: bool, assertions: bool) -> brain_db_sdk::Result<V
                             used: InspectPage::new(vec![u32::from(ordinal)], 3, next).unwrap(),
                             unused: InspectPage::new(Vec::new(), 0, None).unwrap(),
                             outcomes: InspectPage::new(Vec::new(), 0, None).unwrap(),
+                            opened: brain_db_sdk::wire::types::ReceiptRows::new(Vec::new(), 0)
+                                .unwrap(),
                         },
                         admit: AdmitReceiptView::NotRun,
                     }),

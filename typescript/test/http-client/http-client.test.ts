@@ -1520,12 +1520,19 @@ describe("write assertion contracts", () => {
                 ...[1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
                 {
                   ordinal: 5,
-                  outcome: { rejected: { reason: "malformed_time", path: "facts[4].time.value" } },
+                  outcome: {
+                    rejected: {
+                      reason: "malformed_time",
+                      path: "facts[4].time.value",
+                      detail: null,
+                    },
+                  },
                 },
               ],
               total: 5,
               next: "next_compose",
             },
+            opened: { rows: [], total: 0, returned: 0 },
           },
         },
         admit: {
@@ -1640,7 +1647,13 @@ describe("write assertion contracts", () => {
                 ...[1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
                 {
                   ordinal: 5,
-                  outcome: { rejected: { reason: "malformed_time", path: "facts[4].time.value" } },
+                  outcome: {
+                    rejected: {
+                      reason: "malformed_time",
+                      path: "facts[4].time.value",
+                      detail: null,
+                    },
+                  },
                 },
               ],
               total: 5,
@@ -1677,6 +1690,180 @@ describe("write assertion contracts", () => {
     await expect(client.memoryInspect(memoryId, { trace: true })).rejects.toMatchObject({
       name: "SyntaxError",
       message: "invalid HTTP response field: quantity.range.low",
+    });
+  });
+
+  describe("compose refusal detail and opened roles in memory inspection", () => {
+    const empty = { rows: [], total: 0 };
+    const role = {
+      kind: "role",
+      relation: "object",
+      slot: "subject",
+      label: "named",
+      words: "Ilse Varga",
+      cause: "uncited",
+    };
+    const opened = {
+      ordinal: 1,
+      path: "facts[0].roles[0]",
+      slot: "subject",
+      label: "described",
+      key: "description",
+      words: "standby generator",
+      cause: "no_identity",
+    };
+    const noneOpened = { rows: [], total: 0, returned: 0 };
+    /** A traced inspection whose compose stage holds `outcomes` and, unless
+     * `null`, `openedRows`. */
+    const inspect = (outcomes: unknown[], openedRows: unknown) => ({
+      memory_id: "42",
+      text: "Ilse Varga objected",
+      sections: { links: { items: [], total: 0, truncated: false } },
+      pending: [],
+      assertion_inspect: {
+        assertions: empty,
+        receipt: {
+          schema_generation_id: "ab".repeat(32),
+          detect: "not_run",
+          compose: {
+            completed: {
+              used: empty,
+              unused: empty,
+              outcomes: { rows: outcomes, total: outcomes.length },
+              ...(openedRows === null ? {} : { opened: openedRows }),
+            },
+          },
+          admit: "not_run",
+        },
+      },
+    });
+    const refusal = (reason: string, detail: unknown) => ({
+      ordinal: 2,
+      outcome: { rejected: { reason, path: "facts[0].roles[0]", detail } },
+    });
+    const composeOf = async (body: unknown) => {
+      replies = [[200, body]];
+      const compose = (await client.memoryInspect("42", { trace: true })).assertionInspect?.receipt
+        ?.compose;
+      if (typeof compose !== "object" || compose === null || !("completed" in compose)) {
+        throw new Error("expected a completed composition");
+      }
+      return compose.completed;
+    };
+
+    it("reads a designation refusal, a link refusal, a refusal without detail and an opened role", async () => {
+      const link = { kind: "link", relation: null, cause: "no_prior_fact" };
+      const completed = await composeOf(
+        inspect(
+          [
+            refusal("invalid_reference", role),
+            refusal("invalid_reference", link),
+            refusal("quote_not_found", null),
+          ],
+          {
+            rows: [opened, { ...opened, key: null, words: null, cause: "no_members" }],
+            total: 3,
+            returned: 2,
+          },
+        ),
+      );
+      expect(completed.outcomes.rows.map((row) => row.outcome)).toEqual([
+        { rejected: { reason: "invalid_reference", path: "facts[0].roles[0]", detail: role } },
+        { rejected: { reason: "invalid_reference", path: "facts[0].roles[0]", detail: link } },
+        { rejected: { reason: "quote_not_found", path: "facts[0].roles[0]", detail: null } },
+      ]);
+      expect(completed.opened).toEqual({
+        rows: [opened, { ...opened, key: null, words: null, cause: "no_members" }],
+        total: 3,
+        returned: 2,
+      });
+    });
+
+    it.each([
+      ["a detail on another reason", refusal("quote_not_found", role)],
+      ["an invalid_reference without detail", refusal("invalid_reference", null)],
+      ["untrimmed words", refusal("invalid_reference", { ...role, words: " Ilse Varga" })],
+      [
+        "words longer than 255 bytes",
+        refusal("invalid_reference", { ...role, words: "x".repeat(256) }),
+      ],
+      ["an unknown cause", refusal("invalid_reference", { ...role, cause: "no_referent" })],
+      ["an unknown detail kind", refusal("invalid_reference", { ...role, kind: "person" })],
+      ["an extra detail field", refusal("invalid_reference", { ...role, extra: 1 })],
+      [
+        "a missing detail field",
+        {
+          ordinal: 2,
+          outcome: { rejected: { reason: "quote_not_found", path: "facts[0].quote" } },
+        },
+      ],
+    ])("refuses a compose refusal with %s", async (_label, row) => {
+      replies = [[200, inspect([row], noneOpened)]];
+      await expect(client.memoryInspect("42", { trace: true })).rejects.toMatchObject({
+        name: "SyntaxError",
+        message: "invalid HTTP compose refusal",
+      });
+    });
+
+    it.each([
+      ["a key with no words", { rows: [{ ...opened, words: null }], total: 1, returned: 1 }],
+      ["a missing key", { rows: [{ ...opened, key: undefined }], total: 1, returned: 1 }],
+      ["an unknown cause", { rows: [{ ...opened, cause: "uncited" }], total: 1, returned: 1 }],
+      ["an inspect page shape", { rows: [opened], total: 1 }],
+      ["missing opened roles", null],
+    ])("refuses opened roles with %s", async (_label, openedRows) => {
+      replies = [[200, inspect([], openedRows)]];
+      await expect(client.memoryInspect("42", { trace: true })).rejects.toMatchObject({
+        name: "SyntaxError",
+      });
+    });
+  });
+
+  describe("admission drop reasons in memory inspection", () => {
+    const empty = { rows: [], total: 0 };
+    /** A traced inspection whose admit stage dropped fact 1 for `reason`. */
+    const dropped = (reason: unknown) => ({
+      memory_id: "42",
+      text: "Halvorsen Freight invoiced Halvorsen Freight",
+      sections: { links: { items: [], total: 0, truncated: false } },
+      pending: [],
+      assertion_inspect: {
+        assertions: empty,
+        receipt: {
+          schema_generation_id: "ab".repeat(32),
+          detect: "not_run",
+          compose: "not_run",
+          admit: {
+            completed: {
+              outcomes: { rows: [{ ordinal: 1, disposition: { dropped: reason } }], total: 1 },
+              downgrades: empty,
+              diagnostics: empty,
+            },
+          },
+        },
+      },
+    });
+
+    it("reads a fact refused as a self relation as a dropped admission", async () => {
+      replies = [[200, dropped("self_relation")]];
+      const admit = (await client.memoryInspect("42", { trace: true })).assertionInspect?.receipt
+        ?.admit;
+      expect(admit).toMatchObject({
+        completed: {
+          outcomes: { rows: [{ ordinal: 1, disposition: { dropped: "self_relation" } }], total: 1 },
+        },
+      });
+    });
+
+    it.each([
+      ["an unknown reason", "self_reference"],
+      ["a reason in another case", "SelfRelation"],
+      ["a non-text reason", 13],
+    ])("refuses an admission dropped for %s", async (_label, reason) => {
+      replies = [[200, dropped(reason)]];
+      await expect(client.memoryInspect("42", { trace: true })).rejects.toMatchObject({
+        name: "SyntaxError",
+      });
     });
   });
 
@@ -1770,6 +1957,10 @@ describe("write assertion contracts", () => {
             temporal_edges_pending: 0,
             consolidation_pending: 0,
             failed_writes: 0,
+            open_references: 0,
+            ambiguous_references: 0,
+            unkeyed_references: 0,
+            refused_facts: 0,
             processing_lag: 0,
             processing_lag_budget: 1024,
             first_failure: null,
@@ -2479,5 +2670,214 @@ describe("encodeVector dedup", () => {
       out.wasDeduplicated,
       "a retry must converge on the first attempt's write, not add a second",
     ).toBe(true);
+  });
+});
+
+describe("edge kinds", () => {
+  const MEMORY_EDGE_KINDS = [
+    "caused",
+    "followed_by",
+    "derived_from",
+    "similar_to",
+    "contradicts",
+    "supports",
+    "references",
+    "part_of",
+    "supersedes",
+    "continued_by",
+  ] as const;
+  /** Edge kind values no client accepts: an unlisted name, the edge's own
+   * `unknown`, other spellings of a listed name, and non-text values. */
+  const REFUSED_EDGE_KINDS: Array<[string, unknown]> = [
+    ["the edge's unknown", "unknown"],
+    ["an unlisted name", "refines"],
+    ["a capitalised name", "Caused"],
+    ["an upper-case name", "FOLLOWED_BY"],
+    ["a camel-case name", "followedBy"],
+    ["a number", 3],
+    ["null", null],
+    ["a list", ["caused"]],
+  ];
+
+  /** A recall answer whose one hit links to memory 7 by each of `kinds`. */
+  const recallWithEdges = (kinds: unknown[]) => ({
+    sets: [],
+    paths: [],
+    checked_answer: null,
+    settled_through_lsn: "0",
+    accepted_write_lsn: "0",
+    shape: "list",
+    evidence_complete: true,
+    shape_disposition: "honoured",
+    relevance: "matched",
+    memories: [
+      {
+        exchange: [],
+        claims: [],
+        memory_id: "42",
+        text: "kettle",
+        similarity_score: 0.5,
+        fused_score: 0.1,
+        rerank_score: null,
+        confidence: 1,
+        salience: 0.5,
+        kind: "semantic",
+        ingested_at: "1700000000123000000",
+        space_id: null,
+        session_id: "0",
+        edges: kinds.map((kind) => ({ target: "7", kind, weight: 1 })),
+        contributing_retrievers: ["semantic"],
+        salience_initial: 0.5,
+        lsn: "3",
+        flags: 0,
+        consolidated_at_unix_nanos: null,
+        edges_out_count: kinds.length,
+        edges_in_count: 0,
+      },
+    ],
+  });
+
+  /** A change feed carrying one edge event of `kind`, with `fields` replaced. */
+  const feedWithEdgeEvent = (
+    kind: unknown,
+    fields: Record<string, unknown> = {},
+  ): [number, string, Record<string, string>] => {
+    const payload = {
+      event_type: "edge",
+      memory_id: "1",
+      session_id: "0",
+      text: "",
+      kind: "episodic",
+      salience: 0,
+      timestamp_unix_nanos: 1,
+      lsn: "2",
+      edge: {
+        from_kind: "memory",
+        from_id: "1",
+        to_kind: "entity",
+        to_id: "00000000-0000-0000-0000-000000000002",
+        kind,
+        relation_type_id: null,
+        weight: 1,
+        relation_id: null,
+        superseded_relation_id: null,
+        origin: "explicit",
+        ...fields,
+      },
+    };
+    return [
+      200,
+      `event: message\ndata: ${JSON.stringify(payload)}\n\n`,
+      { "content-type": "text/event-stream" },
+    ];
+  };
+
+  it("reads every memory edge kind on a recalled hit by its name", async () => {
+    replies = [[200, recallWithEdges([...MEMORY_EDGE_KINDS])]];
+    const out = await client.recall({ query: "kettle" });
+    expect(out.memories[0]?.edges?.map((link) => link.kind)).toEqual([...MEMORY_EDGE_KINDS]);
+  });
+
+  it.each(REFUSED_EDGE_KINDS)(
+    "refuses a recalled hit whose edge kind is %s",
+    async (_label, kind) => {
+      replies = [[200, recallWithEdges(["caused", kind])]];
+      await expect(client.recall({ query: "kettle" })).rejects.toThrow(
+        new TypeError("Invalid enumerated response value"),
+      );
+    },
+  );
+
+  it("reads every edge event kind on the change feed by its name", async () => {
+    for (const kind of [...MEMORY_EDGE_KINDS, "mentions", "relation"]) {
+      replies = [feedWithEdgeEvent(kind)];
+      const items = [];
+      for await (const item of await client.subscribe()) items.push(item);
+      expect(items).toMatchObject([{ kind: "event", event: { edge: { kind } } }]);
+    }
+  });
+
+  it.each([
+    ...REFUSED_EDGE_KINDS,
+    ["a capitalised mention", "Mentions"],
+    ["an upper-case relation", "RELATION"],
+  ])("refuses an edge event whose kind is %s", async (_label, kind) => {
+    replies = [feedWithEdgeEvent(kind)];
+    const iterator = (await client.subscribe())[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toThrow(
+      new TypeError("Invalid enumerated response value"),
+    );
+  });
+
+  const ENTITY_ID = "00000000-0000-0000-0000-000000000002";
+
+  it("reads every edge end kind on the change feed by its name", async () => {
+    for (const fromKind of ["memory", "entity"]) {
+      for (const toKind of ["memory", "entity"]) {
+        replies = [
+          feedWithEdgeEvent("supports", {
+            from_kind: fromKind,
+            from_id: fromKind === "memory" ? "1" : ENTITY_ID,
+            to_kind: toKind,
+            to_id: toKind === "memory" ? "1" : ENTITY_ID,
+          }),
+        ];
+        const items = [];
+        for await (const item of await client.subscribe()) items.push(item);
+        expect(items).toMatchObject([{ kind: "event", event: { edge: { fromKind, toKind } } }]);
+      }
+    }
+  });
+
+  it("reads every edge origin on the change feed by its name", async () => {
+    for (const origin of ["explicit", "auto_derived"]) {
+      replies = [feedWithEdgeEvent("supports", { origin })];
+      const items = [];
+      for await (const item of await client.subscribe()) items.push(item);
+      expect(items).toMatchObject([{ kind: "event", event: { edge: { origin } } }]);
+    }
+  });
+
+  /** End-kind and origin values no client accepts: the retired `unknown`, an
+   * unlisted name, and non-text values. */
+  const REFUSED_EDGE_NAMES: [string, unknown][] = [
+    ["the retired unknown", "unknown"],
+    ["an unlisted name", "statement"],
+    ["a number", 0],
+    ["null", null],
+    ["a list", ["memory"]],
+  ];
+
+  it.each(
+    [
+      ...REFUSED_EDGE_NAMES,
+      ["a capitalised memory", "Memory"],
+      ["an upper-case entity", "ENTITY"],
+    ].flatMap(([label, value]) =>
+      ["from_kind", "to_kind"].map((field): [string, string, unknown] => [
+        field,
+        label as string,
+        value,
+      ]),
+    ),
+  )("refuses an edge event whose %s is %s", async (field, _label, value) => {
+    replies = [feedWithEdgeEvent("supports", { [field]: value })];
+    const iterator = (await client.subscribe())[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toThrow(
+      new TypeError("Invalid enumerated response value"),
+    );
+  });
+
+  it.each([
+    ...REFUSED_EDGE_NAMES,
+    ["a capitalised explicit", "Explicit"],
+    ["a camel-case auto_derived", "autoDerived"],
+    ["an upper-case auto_derived", "AUTO_DERIVED"],
+  ])("refuses an edge event whose origin is %s", async (_label, origin) => {
+    replies = [feedWithEdgeEvent("supports", { origin })];
+    const iterator = (await client.subscribe())[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toThrow(
+      new TypeError("Invalid enumerated response value"),
+    );
   });
 });

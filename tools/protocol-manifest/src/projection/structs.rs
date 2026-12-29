@@ -1,7 +1,8 @@
 use super::attributes::{SerdeAttributes, SerdeProjection};
+use super::codec_functions::CodecFunctions;
 use super::conversions::{has_conversion, Conversion, StructIndex};
 use super::types::{project_field, render_type};
-use super::{is_public, FileProjection, Object};
+use super::{FileProjection, Object};
 use quote::ToTokens;
 use serde_json::json;
 use syn::punctuated::Punctuated;
@@ -91,6 +92,7 @@ fn validate_read_helper<'a>(
 pub fn project_struct(
     item: &ItemStruct,
     index: &StructIndex<'_>,
+    codecs: &CodecFunctions<'_>,
     attributes: &SerdeAttributes<'_>,
     result: &mut FileProjection,
 ) {
@@ -98,9 +100,7 @@ pub fn project_struct(
     let mut serde = SerdeProjection::new(attributes);
     let metadata = serde.metadata(&item.attrs);
     let own_fields = serde.fields(&item.fields);
-    let (fields, field_attrs, metadata, include_private) = match Conversion::select(
-        &name, &metadata,
-    ) {
+    let (fields, field_attrs, metadata) = match Conversion::select(&name, &metadata) {
         Conversion::Ordinary => {
             let transparent = metadata.get("transparent") == Some(&json!(true));
             if transparent && matches!(&item.fields, Fields::Named(_)) {
@@ -131,7 +131,7 @@ pub fn project_struct(
                 }
                 return;
             };
-            (fields, own_fields, metadata, derives_serde(item))
+            (fields, own_fields, metadata)
         }
         Conversion::ReadOnly(target) => {
             let target_type = syn::parse_str::<Type>(target);
@@ -149,7 +149,7 @@ pub fn project_struct(
                         result.diagnostic(format!("struct {name}: {reason}"));
                         return;
                     }
-                    (fields, own_fields, metadata, true)
+                    (fields, own_fields, metadata)
                 }
                 (Fields::Unnamed(_), Ok(target_type)) => {
                     project_conversion_newtype(
@@ -237,7 +237,7 @@ pub fn project_struct(
                 ));
                 return;
             }
-            (fields, helper_fields, helper_metadata, true)
+            (fields, helper_fields, helper_metadata)
         }
     };
 
@@ -247,10 +247,16 @@ pub fn project_struct(
     }
 
     let mut projected = Vec::new();
-    for (field, attrs) in fields.named.iter().zip(field_attrs) {
-        let ty = render_type(&field.ty);
+    for (field, mut attrs) in fields.named.iter().zip(field_attrs) {
+        let ty = match codecs.encoded_struct(&field.attrs, index) {
+            Some(encoded) => {
+                attrs.remove("serialize_with");
+                encoded
+            }
+            None => render_type(&field.ty),
+        };
         let field_name = field.ident.as_ref().expect("named field").to_string();
-        if (!include_private && !is_public(&field.vis)) || field_name.starts_with("r#") {
+        if field_name.starts_with("r#") {
             result.diagnostic(format!("struct {name}: {field_name}: {ty},"));
         } else {
             projected.push(project_field(field_name, ty, attrs));

@@ -25,6 +25,7 @@ import type {
   Coverage,
   DropReason,
   EdgeEndKind,
+  EdgeEventKind,
   EdgeKind,
   EdgeOrigin,
   EmptyReason,
@@ -95,6 +96,18 @@ class Names {
 /** Every declared name of `T` but `"unknown"`, checked exhaustive by the compiler. */
 function names<T extends string>(table: Record<Named<T>, true>, closed = false): Names {
   return new Names(Object.keys(table), closed);
+}
+
+/** A closed enumeration held by a single-valued field: a list in its place is refused. */
+class ScalarNames extends Names {
+  constructor(declared: readonly string[]) {
+    super(declared, true);
+  }
+}
+
+/** Every name of `T`, closed and single-valued, checked exhaustive by the compiler. */
+function scalarNames<T extends string>(table: Record<T, true>): ScalarNames {
+  return new ScalarNames(Object.keys(table));
 }
 
 /** Closed enumerations in recall evidence and checked results. */
@@ -280,7 +293,7 @@ const RETRIEVER_NAME = names<RetrieverName>({
   graph: true,
   statement: true,
 });
-const EDGE_KIND = names<EdgeKind | "unknown">({
+const MEMORY_EDGE_KINDS: Record<EdgeKind, true> = {
   caused: true,
   followed_by: true,
   derived_from: true,
@@ -290,6 +303,13 @@ const EDGE_KIND = names<EdgeKind | "unknown">({
   references: true,
   part_of: true,
   supersedes: true,
+  continued_by: true,
+};
+const EDGE_KIND = scalarNames<EdgeKind>(MEMORY_EDGE_KINDS);
+const EDGE_EVENT_KIND = scalarNames<EdgeEventKind>({
+  ...MEMORY_EDGE_KINDS,
+  mentions: true,
+  relation: true,
 });
 const RESOLUTION_TIER = names<ResolutionTier>({
   none: true,
@@ -311,8 +331,8 @@ const TOMBSTONE_REASON = names<TombstoneReason>({
   retract: true,
   retention_expired: true,
 });
-const EDGE_END_KIND = names<EdgeEndKind>({ memory: true, entity: true });
-const EDGE_ORIGIN = names<EdgeOrigin>({ explicit: true, auto_derived: true });
+const EDGE_END_KIND = scalarNames<EdgeEndKind>({ memory: true, entity: true });
+const EDGE_ORIGIN = scalarNames<EdgeOrigin>({ explicit: true, auto_derived: true });
 const UNKNOWN_REASON = names<UnknownReason>({ rebuilding: true, unavailable: true });
 const TRACE_STATUS = names<TraceStatus>({ ok: true, skipped: true, failed: true, timeout: true });
 const TRACE_ITEM_KIND = names<TraceItemKind>({
@@ -555,7 +575,7 @@ export const RESULT_NAMES = {
   subscriptionEvent: {
     kind: MEMORY_KIND,
     edge: {
-      kind: EDGE_KIND,
+      kind: EDGE_EVENT_KIND,
       fromKind: EDGE_END_KIND,
       toKind: EDGE_END_KIND,
       origin: EDGE_ORIGIN,
@@ -564,7 +584,10 @@ export const RESULT_NAMES = {
 } satisfies Record<string, NameSpec>;
 
 function decodeValue(value: unknown, rule: Names | NameSpec): unknown {
-  if (Array.isArray(value)) return value.map((item) => decodeValue(item, rule));
+  if (Array.isArray(value)) {
+    if (rule instanceof ScalarNames) throw new TypeError("Invalid enumerated response value");
+    return value.map((item) => decodeValue(item, rule));
+  }
   if (rule instanceof Names) return rule.decode(value);
   if (value !== null && typeof value === "object") decodeNames(value, rule);
   return value;

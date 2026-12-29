@@ -1837,7 +1837,7 @@ fn reported_memory_inspect() -> Value {
     let mut composed = Vec::from(composed);
     composed.push(json!({
         "ordinal": 3,
-        "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[3].time.value"}}
+        "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[3].time.value", "detail": null}}
     }));
     let mut admitted = Vec::from(admitted);
     admitted.push(
@@ -1905,7 +1905,8 @@ fn reported_memory_inspect() -> Value {
             "compose": {"completed": {
                 "used": {"rows": [], "total": 0},
                 "unused": {"rows": [], "total": 0},
-                "outcomes": {"rows": composed, "total": 4}
+                "outcomes": {"rows": composed, "total": 4},
+                "opened": {"rows": [], "total": 0, "returned": 0}
             }},
             "admit": {"completed": {
                 "outcomes": {"rows": admitted, "total": 4},
@@ -2073,8 +2074,9 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     let ComposeDisposition::Rejected(refusal) = &outcomes.rows[3].outcome else {
         panic!("expected a rejected fact");
     };
-    assert_eq!(refusal.reason, ComposeReason::MalformedTime);
-    assert_eq!(refusal.path.as_str(), "facts[3].time.value");
+    assert_eq!(refusal.reason(), ComposeReason::MalformedTime);
+    assert_eq!(refusal.path().as_str(), "facts[3].time.value");
+    assert_eq!(refusal.detail(), None);
     let AdmitReceiptView::Completed {
         outcomes,
         diagnostics,
@@ -2763,6 +2765,10 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "temporal_edges_pending": 8,
         "consolidation_pending": 13,
         "failed_writes": 9,
+        "open_references": 14,
+        "ambiguous_references": 15,
+        "unkeyed_references": 17,
+        "refused_facts": 16,
         "processing_lag": 11,
         "processing_lag_budget": 1_000_000,
         "first_failure": {
@@ -2802,8 +2808,12 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
             status.processing_lag_budget,
             status.links_pending,
             status.consolidation_pending,
+            status.open_references,
+            status.ambiguous_references,
+            status.refused_facts,
+            status.unkeyed_references,
         ],
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1_000_000, 12, 13]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1_000_000, 12, 13, 14, 15, 16, 17]
     );
     assert!(!status.quiescent);
     assert_eq!(status.accepted_write_lsn, u64::MAX);
@@ -2840,6 +2850,10 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "processing_lag_budget",
         "links_pending",
         "consolidation_pending",
+        "open_references",
+        "ambiguous_references",
+        "unkeyed_references",
+        "refused_facts",
     ] {
         let mut invalid = body.clone();
         invalid[field] = serde_json::Value::String(body[field].to_string());
@@ -2867,6 +2881,112 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
                 assert_eq!(error.code, "protocol");
                 assert!(error.message.contains(&format!("{field}:")), "{error}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn space_status_refuses_a_reply_missing_any_resolution_count() {
+    let body = serde_json::json!({
+        "settled": true, "quiescent": true,
+        "accepted_write_lsn": "7", "settled_through_lsn": "7",
+        "embedding_pending": 0, "extraction_pending": 0, "entity_resolution_pending": 0,
+        "statement_indexing_pending": 0, "lexical_publication_pending": 0,
+        "statement_vectors_queued": 0, "statement_vectors_in_flight": 0,
+        "links_pending": 0, "auto_edges_pending": 0, "temporal_edges_pending": 0,
+        "consolidation_pending": 0, "failed_writes": 0,
+        "open_references": 3, "ambiguous_references": 2, "unkeyed_references": 4,
+        "refused_facts": 1,
+        "processing_lag": 0, "processing_lag_budget": 1_024,
+        "first_failure": null, "latest_failure": null,
+        "schema_rederivation": {
+            "schema_generation_id": "00".repeat(32), "state": "idle", "scan_complete": false,
+            "examined": "0", "replaced": "0", "skipped": "0", "pending": "0", "failed": "0"
+        }
+    });
+    let reply = body.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let status = client(&edge)
+        .space_status("work/notes")
+        .await
+        .expect("open, ambiguous and unkeyed references and refused facts decode");
+    assert_eq!(
+        (
+            status.open_references,
+            status.ambiguous_references,
+            status.unkeyed_references,
+            status.refused_facts
+        ),
+        (3, 2, 4, 1)
+    );
+    assert!(status.settled && status.quiescent);
+    assert_eq!(status.failed_writes, 0, "resolution counts never fold in");
+    for field in [
+        "open_references",
+        "ambiguous_references",
+        "unkeyed_references",
+        "refused_facts",
+    ] {
+        let mut missing = body.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        let reply = missing.to_string();
+        let edge = mock_edge(vec![(200, &reply)]).await;
+        let error = client(&edge)
+            .space_status("work/notes")
+            .await
+            .expect_err("missing resolution count");
+        assert_eq!(error.code, "protocol", "{field}");
+    }
+}
+
+#[tokio::test]
+async fn space_status_refuses_a_resolution_count_outside_u64() {
+    let body = serde_json::json!({
+        "settled": true, "quiescent": true,
+        "accepted_write_lsn": "7", "settled_through_lsn": "7",
+        "embedding_pending": 0, "extraction_pending": 0, "entity_resolution_pending": 0,
+        "statement_indexing_pending": 0, "lexical_publication_pending": 0,
+        "statement_vectors_queued": 0, "statement_vectors_in_flight": 0,
+        "links_pending": 0, "auto_edges_pending": 0, "temporal_edges_pending": 0,
+        "consolidation_pending": 0, "failed_writes": 0,
+        "open_references": 3, "ambiguous_references": 2, "unkeyed_references": 4,
+        "refused_facts": 1,
+        "processing_lag": 0, "processing_lag_budget": 1_024,
+        "first_failure": null, "latest_failure": null,
+        "schema_rederivation": {
+            "schema_generation_id": "00".repeat(32), "state": "idle", "scan_complete": false,
+            "examined": "0", "replaced": "0", "skipped": "0", "pending": "0", "failed": "0"
+        }
+    })
+    .to_string();
+    for (field, kept) in [
+        ("open_references", r#""open_references":3"#),
+        ("ambiguous_references", r#""ambiguous_references":2"#),
+        ("unkeyed_references", r#""unkeyed_references":4"#),
+        ("refused_facts", r#""refused_facts":1"#),
+    ] {
+        assert!(body.contains(kept), "{body}");
+        let max = body.replace(kept, &format!(r#""{field}":{}"#, u64::MAX));
+        let edge = mock_edge(vec![(200, &max)]).await;
+        client(&edge)
+            .space_status("work/notes")
+            .await
+            .unwrap_or_else(|error| panic!("{field} = u64::MAX decodes: {error}"));
+        for value in [
+            "-1",
+            "1.5",
+            "null",
+            "18446744073709551616",
+            r#""3""#,
+            "true",
+        ] {
+            let reply = body.replace(kept, &format!(r#""{field}":{value}"#));
+            let edge = mock_edge(vec![(200, &reply)]).await;
+            let error = client(&edge)
+                .space_status("work/notes")
+                .await
+                .expect_err("a resolution count outside u64 is refused");
+            assert_eq!(error.code, "protocol", "{field} = {value}");
         }
     }
 }
@@ -3016,6 +3136,10 @@ async fn write_assertion_contract_status_keeps_idle_complete_and_exact_counters(
         "temporal_edges_pending": 0,
         "consolidation_pending": 0,
         "failed_writes": 0,
+        "open_references": 0,
+        "ambiguous_references": 0,
+        "unkeyed_references": 0,
+        "refused_facts": 0,
         "embedding_pending": 0,
         "processing_lag": 0,
         "processing_lag_budget": 1_024,
@@ -4307,7 +4431,7 @@ fn an_edge_event_decodes_its_names() {
         (
             EdgeEndKind::Memory,
             EdgeEndKind::Entity,
-            EdgeKind::Supports,
+            brain_db_sdk::http::EdgeEventKind::Supports,
             EdgeOrigin::AutoDerived
         )
     );
@@ -4344,4 +4468,210 @@ fn a_repeating_assertion_time_reads_its_rule_and_no_calendar_day() {
     .unwrap();
     assert_eq!(time.rule.as_deref(), Some("FREQ=MONTHLY;BYDAY=1MO"));
     assert_eq!(time.value.as_deref(), Some("T09:30"));
+}
+
+#[test]
+fn a_thread_continuation_edge_kind_reads_by_its_snake_case_name() {
+    assert_eq!(
+        serde_json::from_str::<EdgeKind>(r#""continued_by""#).unwrap(),
+        EdgeKind::ContinuedBy
+    );
+    assert_eq!(
+        serde_json::to_value(EdgeKind::ContinuedBy).unwrap(),
+        json!("continued_by")
+    );
+}
+
+const EDGE_KIND_NAMES: [(&str, EdgeKind); 10] = [
+    ("caused", EdgeKind::Caused),
+    ("followed_by", EdgeKind::FollowedBy),
+    ("derived_from", EdgeKind::DerivedFrom),
+    ("similar_to", EdgeKind::SimilarTo),
+    ("contradicts", EdgeKind::Contradicts),
+    ("supports", EdgeKind::Supports),
+    ("references", EdgeKind::References),
+    ("part_of", EdgeKind::PartOf),
+    ("supersedes", EdgeKind::Supersedes),
+    ("continued_by", EdgeKind::ContinuedBy),
+];
+
+/// Edge kind values no client accepts: an unlisted name, the edge's own
+/// `unknown`, other spellings of a listed name, and non-text values.
+fn refused_edge_kinds() -> [serde_json::Value; 8] {
+    [
+        json!("unknown"),
+        json!("refines"),
+        json!("Caused"),
+        json!("FOLLOWED_BY"),
+        json!("followedBy"),
+        json!(3),
+        json!(null),
+        json!(["caused"]),
+    ]
+}
+
+#[test]
+fn every_memory_edge_kind_reads_by_its_name_on_a_recalled_edge() {
+    for (name, kind) in EDGE_KIND_NAMES {
+        let edge: brain_db_sdk::http::types::RecallEdge =
+            serde_json::from_value(json!({"target": "7", "kind": name, "weight": 0.5}))
+                .unwrap_or_else(|e| panic!("decode recalled edge kind {name}: {e}"));
+        assert_eq!(edge.kind, kind, "{name}");
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
+    }
+}
+
+#[test]
+fn a_recalled_edge_with_an_unlisted_or_misspelled_kind_is_refused() {
+    for kind in refused_edge_kinds() {
+        let decoded = serde_json::from_value::<brain_db_sdk::http::types::RecallEdge>(
+            json!({"target": "7", "kind": kind, "weight": 0.5}),
+        );
+        assert!(decoded.is_err(), "edge kind {kind} must be refused");
+    }
+}
+
+fn edge_event_with_kind(kind: &serde_json::Value) -> serde_json::Value {
+    json!({"from_kind": "memory", "from_id": "5", "to_kind": "memory", "to_id": "6",
+           "kind": kind, "relation_type_id": null, "weight": 0.5, "relation_id": null,
+           "superseded_relation_id": null, "origin": "explicit"})
+}
+
+#[test]
+fn every_edge_event_kind_reads_by_its_name() {
+    use brain_db_sdk::http::{EdgeEvent, EdgeEventKind};
+    let names = [
+        ("caused", EdgeEventKind::Caused),
+        ("followed_by", EdgeEventKind::FollowedBy),
+        ("derived_from", EdgeEventKind::DerivedFrom),
+        ("similar_to", EdgeEventKind::SimilarTo),
+        ("contradicts", EdgeEventKind::Contradicts),
+        ("supports", EdgeEventKind::Supports),
+        ("references", EdgeEventKind::References),
+        ("part_of", EdgeEventKind::PartOf),
+        ("supersedes", EdgeEventKind::Supersedes),
+        ("continued_by", EdgeEventKind::ContinuedBy),
+        ("mentions", EdgeEventKind::Mentions),
+        ("relation", EdgeEventKind::Relation),
+    ];
+    for (name, kind) in names {
+        let event: EdgeEvent = serde_json::from_value(edge_event_with_kind(&json!(name)))
+            .unwrap_or_else(|e| panic!("decode edge event kind {name}: {e}"));
+        assert_eq!(event.kind, kind, "{name}");
+    }
+}
+
+#[test]
+fn an_edge_event_with_an_unlisted_or_misspelled_kind_is_refused() {
+    use brain_db_sdk::http::EdgeEvent;
+    for kind in refused_edge_kinds()
+        .into_iter()
+        .chain([json!("Mentions"), json!("RELATION")])
+    {
+        let decoded = serde_json::from_value::<EdgeEvent>(edge_event_with_kind(&kind));
+        assert!(decoded.is_err(), "edge event kind {kind} must be refused");
+    }
+}
+
+fn edge_event_with(field: &str, value: serde_json::Value) -> serde_json::Value {
+    let mut event = edge_event_with_kind(&json!("supports"));
+    event[field] = value;
+    event
+}
+
+/// End-kind and origin values no client accepts: the retired `unknown`, an
+/// unlisted name, and non-text values.
+fn refused_edge_names() -> [serde_json::Value; 5] {
+    [
+        json!("unknown"),
+        json!("statement"),
+        json!(0),
+        json!(null),
+        json!(["memory"]),
+    ]
+}
+
+#[test]
+fn every_edge_end_kind_reads_by_its_name() {
+    use brain_db_sdk::http::{EdgeEndKind, EdgeEvent};
+    for (name, kind) in [
+        ("memory", EdgeEndKind::Memory),
+        ("entity", EdgeEndKind::Entity),
+    ] {
+        for field in ["from_kind", "to_kind"] {
+            let event: EdgeEvent = serde_json::from_value(edge_event_with(field, json!(name)))
+                .unwrap_or_else(|e| panic!("decode edge {field} {name}: {e}"));
+            let decoded = if field == "from_kind" {
+                event.from_kind
+            } else {
+                event.to_kind
+            };
+            assert_eq!(decoded, kind, "{field} {name}");
+        }
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
+    }
+}
+
+#[test]
+fn an_edge_event_with_an_unlisted_or_misspelled_end_kind_is_refused() {
+    use brain_db_sdk::http::EdgeEvent;
+    for value in refused_edge_names()
+        .into_iter()
+        .chain([json!("Memory"), json!("ENTITY")])
+    {
+        for field in ["from_kind", "to_kind"] {
+            let decoded =
+                serde_json::from_value::<EdgeEvent>(edge_event_with(field, value.clone()));
+            assert!(decoded.is_err(), "edge {field} {value} must be refused");
+        }
+    }
+}
+
+#[test]
+fn every_edge_origin_reads_by_its_name() {
+    use brain_db_sdk::http::{EdgeEvent, EdgeOrigin};
+    for (name, origin) in [
+        ("explicit", EdgeOrigin::Explicit),
+        ("auto_derived", EdgeOrigin::AutoDerived),
+    ] {
+        let event: EdgeEvent = serde_json::from_value(edge_event_with("origin", json!(name)))
+            .unwrap_or_else(|e| panic!("decode edge origin {name}: {e}"));
+        assert_eq!(event.origin, origin, "{name}");
+        assert_eq!(serde_json::to_value(origin).unwrap(), json!(name));
+    }
+}
+
+#[test]
+fn an_edge_event_with_an_unlisted_or_misspelled_origin_is_refused() {
+    use brain_db_sdk::http::EdgeEvent;
+    for value in refused_edge_names().into_iter().chain([
+        json!("Explicit"),
+        json!("autoDerived"),
+        json!("AUTO_DERIVED"),
+    ]) {
+        let decoded = serde_json::from_value::<EdgeEvent>(edge_event_with("origin", value.clone()));
+        assert!(decoded.is_err(), "edge origin {value} must be refused");
+    }
+}
+
+#[test]
+fn a_fact_refused_as_a_self_relation_reads_as_a_dropped_admission() {
+    assert_eq!(
+        serde_json::from_value::<AdmissionDisposition>(json!({"dropped": "self_relation"}))
+            .unwrap(),
+        AdmissionDisposition::Dropped(brain_db_sdk::http::AdmissionReason::SelfRelation)
+    );
+    for unknown in [
+        json!("self_reference"),
+        json!("SelfRelation"),
+        json!(""),
+        json!(13),
+        json!(null),
+    ] {
+        assert!(
+            serde_json::from_value::<AdmissionDisposition>(json!({"dropped": unknown.clone()}))
+                .is_err(),
+            "{unknown}"
+        );
+    }
 }

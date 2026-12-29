@@ -26,6 +26,7 @@ use brain_db_sdk::wire::frame::Frame;
 use brain_db_sdk::wire::types::*;
 use serde::de::DeserializeOwned;
 
+mod compose_refusals;
 mod memory_inspect_evidence;
 mod recall_evidence;
 mod recall_paths;
@@ -1379,8 +1380,8 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
     let ComposeDisposition::Rejected(refusal) = &outcomes.rows()[1].outcome else {
         panic!("expected a compose refusal");
     };
-    assert_eq!(refusal.reason, ComposeReason::MalformedTime);
-    assert_eq!(refusal.path.as_str(), "facts[1].time.value");
+    assert_eq!(refusal.reason(), ComposeReason::MalformedTime);
+    assert_eq!(refusal.path().as_str(), "facts[1].time.value");
     let AdmitReceiptView::Completed { diagnostics, .. } = &receipt.admit else {
         panic!("expected completed admission");
     };
@@ -1418,9 +1419,9 @@ fn native_receipts_reject_legacy_rows_and_invalid_field_paths() {
     for invalid in [
         json!({"ordinal": 2, "outcome": {"rejected": "malformed_time"}}),
         json!({"ordinal": 2, "outcome": "decoded", "time_path": null}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[512].time.value"}}}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].roles[65536].quote"}}}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].source.quote"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[512].time.value", "detail": null}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].roles[65536].quote", "detail": null}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].source.quote", "detail": null}}}),
     ] {
         assert!(
             from_cbor_bytes::<ComposeReceiptRowView>(&to_cbor_bytes(&invalid)).is_err(),
@@ -1610,6 +1611,52 @@ fn check_schema_rederivation(name: &str) {
 }
 
 #[test]
+fn space_status_carries_unkeyed_references_as_a_required_count() {
+    let bytes = read_bin("resp_space_status");
+    let status: SpaceStatusResponse = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(
+        (
+            status.open_references,
+            status.ambiguous_references,
+            status.unkeyed_references,
+            status.refused_facts
+        ),
+        (5, 1, 3, 4)
+    );
+    let raw: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    let keys: Vec<&str> = raw
+        .as_map()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, _)| key.as_text())
+        .collect();
+    assert_eq!(keys.len(), 25);
+    let at = |name: &str| keys.iter().position(|key| *key == name).unwrap();
+    assert_eq!(at("unkeyed_references"), at("ambiguous_references") + 1);
+    assert_eq!(at("refused_facts"), at("unkeyed_references") + 1);
+
+    let mut missing = raw.clone();
+    missing
+        .as_map_mut()
+        .unwrap()
+        .retain(|(key, _)| key.as_text() != Some("unkeyed_references"));
+    assert!(from_cbor_bytes::<SpaceStatusResponse>(&to_cbor_bytes(&missing)).is_err());
+    for wrong in [
+        ciborium::value::Value::Text("3".into()),
+        ciborium::value::Value::Integer((-1).into()),
+        ciborium::value::Value::Float(3.5),
+        ciborium::value::Value::Null,
+    ] {
+        let mut retyped = raw.clone();
+        *cbor_field_mut(&mut retyped, "unkeyed_references") = wrong.clone();
+        assert!(
+            from_cbor_bytes::<SpaceStatusResponse>(&to_cbor_bytes(&retyped)).is_err(),
+            "{wrong:?}"
+        );
+    }
+}
+
+#[test]
 fn recall_trace_keeps_two_spaces() {
     let corpus = read_bin("resp_recall_trace");
     let mut frame: RecallResponseFrame = from_cbor_bytes(&corpus).unwrap();
@@ -1740,37 +1787,118 @@ fn claim_without_polarity_is_refused(mut raw: ciborium::value::Value) {
 fn a_compose_refusal_names_an_unsourced_denial() {
     let refusal: ComposeRefusal = serde_json::from_value(serde_json::json!({
         "reason": "unsourced_denial",
-        "path": "facts[0].polarity"
+        "path": "facts[0].polarity",
+        "detail": null
     }))
     .unwrap();
-    assert_eq!(refusal.reason, ComposeReason::UnsourcedDenial);
-    assert_eq!(refusal.path.as_str(), "facts[0].polarity");
+    assert_eq!(refusal.reason(), ComposeReason::UnsourcedDenial);
+    assert_eq!(refusal.path().as_str(), "facts[0].polarity");
+    assert_eq!(refusal.detail(), None);
 }
 
 #[test]
 fn a_fact_that_is_only_the_turns_speech_act_is_refused_at_its_speech_act() {
     let refusal: ComposeRefusal = serde_json::from_value(serde_json::json!({
         "reason": "speech_act",
-        "path": "facts[0].speech_act"
+        "path": "facts[0].speech_act",
+        "detail": null
     }))
     .unwrap();
-    assert_eq!(refusal.reason, ComposeReason::SpeechAct);
-    assert_eq!(refusal.path.as_str(), "facts[0].speech_act");
+    assert_eq!(refusal.reason(), ComposeReason::SpeechAct);
+    assert_eq!(refusal.path().as_str(), "facts[0].speech_act");
+    assert_eq!(refusal.detail(), None);
 }
 
 #[test]
-fn an_unresolved_agent_reference_is_reported_at_the_role_ref() {
+fn an_ignored_agent_designation_is_a_repair_reported_at_the_role_field() {
     let diagnostic: AdmissionDiagnostic = serde_json::from_value(serde_json::json!({
-        "ordinal": 0, "kind": "unresolved_reference", "path": "facts[0].roles[1].ref"
+        "ordinal": 0, "kind": "agent_designation_ignored", "path": "facts[1].roles[0].name"
     }))
     .unwrap();
     assert_eq!(
         diagnostic.kind(),
-        AdmissionDiagnosticKind::UnresolvedReference
+        AdmissionDiagnosticKind::AgentDesignationIgnored
+    );
+    assert_eq!(
+        diagnostic.path().unwrap().as_str(),
+        "facts[1].roles[0].name"
+    );
+    assert_eq!(
+        serde_json::to_value(&diagnostic).unwrap()["kind"],
+        "agent_designation_ignored"
     );
     assert!(
         serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
-            "ordinal": 0, "kind": "unresolved_reference", "path": null
+            "ordinal": 0, "kind": "agent_designation_ignored", "path": null
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_dropped_same_as_claim_is_a_repair_reported_at_the_role_same_as() {
+    for (kind, name) in [
+        (
+            AdmissionDiagnosticKind::SameAsMalformed,
+            "same_as_malformed",
+        ),
+        (AdmissionDiagnosticKind::SameAsNoEntity, "same_as_no_entity"),
+    ] {
+        // Ops ticket "db-7, which ops call Bluebird": the claim is dropped.
+        let diagnostic: AdmissionDiagnostic = serde_json::from_value(serde_json::json!({
+            "ordinal": 2, "kind": name, "path": "facts[0].roles[1].same_as"
+        }))
+        .unwrap();
+        assert_eq!(diagnostic.kind(), kind);
+        assert_eq!(
+            diagnostic.path().unwrap().as_str(),
+            "facts[0].roles[1].same_as"
+        );
+        assert_eq!(serde_json::to_value(&diagnostic).unwrap()["kind"], name);
+        assert!(
+            serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
+                "ordinal": 2, "kind": name, "path": null
+            }))
+            .is_err(),
+            "{name} without a path"
+        );
+        assert!(AdmissionDiagnostic::new(2, kind, None).is_err());
+    }
+}
+
+#[test]
+fn a_fact_refused_as_a_self_relation_decodes_as_a_dropped_admission() {
+    use ciborium::value::Value;
+
+    // Ledger "Halvorsen Freight invoiced Halvorsen Freight", both roles citing
+    // the first mention: the fact is dropped as a self relation.
+    let dropped =
+        |reason: Value| to_cbor_bytes(&Value::Map(vec![(Value::Text("dropped".into()), reason)]));
+    let bytes = dropped(Value::Text("self_relation".into()));
+    let disposition: AdmissionDisposition = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(
+        disposition,
+        AdmissionDisposition::Dropped(AdmissionReason::SelfRelation)
+    );
+    assert_eq!(to_cbor_bytes(&disposition), bytes);
+    for unknown in [
+        Value::Text("self_reference".into()),
+        Value::Text("SelfRelation".into()),
+        Value::Text(String::new()),
+        Value::Integer(13.into()),
+    ] {
+        assert!(
+            from_cbor_bytes::<AdmissionDisposition>(&dropped(unknown.clone())).is_err(),
+            "{unknown:?}"
+        );
+    }
+}
+
+#[test]
+fn the_retired_unresolved_reference_diagnostic_is_refused() {
+    assert!(
+        serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
+            "ordinal": 0, "kind": "unresolved_reference", "path": "facts[0].roles[1].ref"
         }))
         .is_err()
     );

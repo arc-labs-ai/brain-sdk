@@ -13,15 +13,13 @@
 use crate::{Receipt, ResponseEnvelope, ServerRequestId};
 use std::time::Duration;
 
+use crate::confidential_transport::INSECURE_TRANSPORT_MESSAGE;
 use crate::wire::cbor::CborError;
 use crate::wire::frame::FrameError;
 use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire, ErrorResponse};
 
 /// Result alias for client operations.
 pub type Result<T> = std::result::Result<T, BrainError>;
-
-pub(crate) const INSECURE_TRANSPORT_MESSAGE: &str =
-    "refusing to send a provider key over a plaintext connection to a non-loopback host; connect with TLS";
 
 /// Message prefix of the refusal for a space that was never created.
 const SPACE_NOT_FOUND_PREFIX: &str = "space not found";

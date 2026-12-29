@@ -9,6 +9,7 @@ pub mod frame;
 mod hit_evidence;
 mod multihop_trace;
 pub mod opcode;
+mod opt_byte_array16;
 mod recall_paths;
 mod time_window;
 pub mod types;

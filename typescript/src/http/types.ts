@@ -3,8 +3,19 @@ import type {
   ComposeReason,
   ComposeRefusal,
   FactFieldPath,
+  OpenedRole,
 } from "../assertion-receipt.js";
-export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
+export type {
+  ComposeReason,
+  ComposeRefusal,
+  DesignationFailure,
+  FactFieldPath,
+  LinkFailure,
+  OpenedRole,
+  PlacementFailure,
+  ReferentKey,
+  RefusalDetail,
+} from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import type {
   RecallTraceAdmission,
@@ -81,7 +92,15 @@ export type EdgeKind =
   | "supports"
   | "references"
   | "part_of"
-  | "supersedes";
+  | "supersedes"
+  | "continued_by";
+
+/**
+ * The kind of a memory-graph edge event: a memory-to-memory link kind, a
+ * memory's mention of an entity, or a typed relation between entities whose
+ * type is the event's `relationTypeId`.
+ */
+export type EdgeEventKind = EdgeKind | "mentions" | "relation";
 
 /**
  * The shape of an answer: what kind of thing the engine found, not how much of
@@ -262,9 +281,9 @@ export type TombstoneReason =
   | "retention_expired"
   | "unknown";
 /** What an end of a memory-graph edge is. */
-export type EdgeEndKind = "memory" | "entity" | "unknown";
+export type EdgeEndKind = "memory" | "entity";
 /** Whether a memory-graph edge was written by a caller or derived by Brain. */
-export type EdgeOrigin = "explicit" | "auto_derived" | "unknown";
+export type EdgeOrigin = "explicit" | "auto_derived";
 /** Why a space statistic is not reported right now. */
 export type UnknownReason = "rebuilding" | "unavailable" | "unknown";
 /** How a traced stage ended. */
@@ -727,7 +746,7 @@ export interface RecallClaim {
 export interface RecallEdge {
   /** The linked memory's id (128-bit decimal string). */
   target: string;
-  kind: EdgeKind | "unknown";
+  kind: EdgeKind;
   weight: number;
 }
 export interface ExchangeMember {
@@ -2849,6 +2868,7 @@ export type AdmissionReason =
   | "invalid_link"
   | "invalid_time_anchor"
   | "invalid_quantity_reference"
+  | "self_relation"
   | { composeRejected: ComposeReason };
 
 export interface AdmitReceiptRowView {
@@ -2896,6 +2916,9 @@ export type ComposeReceiptView<
     used: Spans;
     unused: Spans;
     outcomes: Outcomes;
+    /** The referring roles decoded facts kept open: at most 64 rows and their
+     * total, in the same shape on an inspect receipt. */
+    opened: ReceiptRows<OpenedRole>;
   },
   ComposeFailure
 >;
@@ -4021,6 +4044,21 @@ export interface SpaceStatus extends HttpMetadata {
   /** Memories queued for consolidation, including those a running pass holds until it commits. */
   consolidationPending: number;
   failedWrites: number;
+  /** Open entities waiting under the identity keys their referring roles
+   * carried; each resolves whenever identity arrives for one of its keys.
+   * Neither verdict waits for them. */
+  openReferences: number;
+  /** Open references with a review proposal pending against the confirmed
+   * entities holding their key. Neither verdict waits for them. */
+  ambiguousReferences: number;
+  /** Referring roles the space's current publications keep as their words
+   * because they carry no key any identity could resolve. They never become
+   * entities and close only when the memory publishes again without them or
+   * is forgotten. Neither verdict waits for them. */
+  unkeyedReferences: number;
+  /** Facts refused when they were composed, such as a malformed extraction.
+   * They are not failed writes. */
+  refusedFacts: number;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
   schemaRederivation: SchemaRederivationStatus;
@@ -4162,6 +4200,10 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
   assertSafeCount(status.temporalEdgesPending, "temporalEdgesPending");
   assertSafeCount(status.consolidationPending, "consolidationPending");
   assertSafeCount(status.failedWrites, "failedWrites");
+  assertSafeCount(status.openReferences, "openReferences");
+  assertSafeCount(status.ambiguousReferences, "ambiguousReferences");
+  assertSafeCount(status.unkeyedReferences, "unkeyedReferences");
+  assertSafeCount(status.refusedFacts, "refusedFacts");
   assertSafeCount(status.processingLag, "processingLag");
   assertSafeCount(status.processingLagBudget, "processingLagBudget");
   return {
@@ -4182,6 +4224,10 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
     temporalEdgesPending: status.temporalEdgesPending,
     consolidationPending: status.consolidationPending,
     failedWrites: status.failedWrites,
+    openReferences: status.openReferences,
+    ambiguousReferences: status.ambiguousReferences,
+    unkeyedReferences: status.unkeyedReferences,
+    refusedFacts: status.refusedFacts,
     firstFailure: decodeFailure(status.firstFailure),
     latestFailure: decodeFailure(status.latestFailure),
     schemaRederivation: decodeSchemaRederivation(status.schemaRederivation),
@@ -4693,7 +4739,7 @@ export interface EdgeEvent {
   fromId: string;
   toKind: EdgeEndKind;
   toId: string;
-  kind: EdgeKind | "unknown";
+  kind: EdgeEventKind;
   relationTypeId: number | null;
   weight: number;
   relationId: string | null;

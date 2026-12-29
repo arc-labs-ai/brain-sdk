@@ -44,8 +44,15 @@ precision, a creator and primary audience member, and the source record.
 
 Declare who takes part in the content and what kind of content it is with the
 optional utterance keys. Brain binds "I", "you", "we" and a narrator to these
-agents; a reference it cannot bind is left out of the fact (admission
-diagnostic `unresolved_reference`) and never becomes an entity. A fact that is
+agents. A reference it cannot place is kept open: the completed compose receipt
+lists it under `opened` with its cause (`no_agent` for an undeclared agent),
+space status counts it in `open_references`, and it resolves when matching
+identity arrives. A role kept as its words with no key any identity could
+resolve (a pro-form nothing names) never becomes an entity: space status counts
+it in `unkeyed_references` until the memory is republished without it or
+forgotten. A role whose name or description cannot designate anyone is
+refused with compose reason `invalid_reference` and a `detail` naming the role
+and its cause. A fact that is
 only the turn's own speech act (a greeting, thanks, a question asked) is
 refused with compose reason `speech_act` and stored as neither statement nor
 edge.

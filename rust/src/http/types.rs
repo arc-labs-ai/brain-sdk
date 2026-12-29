@@ -28,13 +28,14 @@ pub use crate::wire::types::{
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
     AssertionTimeAxis, AssertionTimeExplanation, AttributionBasis, CheckedStopWire, Citation,
     CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason, ComposeReceiptRowView,
-    ComposeReceiptView, ComposeRefusal, DeclaredAgentView, DetectFailure, DetectReceiptView,
-    DetectedSpanView, DowngradeReason, FactFieldPath, GenericRelationSlot, IdentityRuleView,
-    LinkKind, Modality, Polarity, PredicateResolution, PropertyValues, QuantityBoundView,
-    QuantitySpans, QuantityUnit, QuestionView, RecallTimeWindowWire, RecallTraceLane, ReceiptRows,
-    Recurrence, ReferenceBasis, ReferenceLabelView, ReferenceResolutionView, RelationRole,
-    RoleReferenceView, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
-    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset,
+    ComposeReceiptView, ComposeRefusal, DeclaredAgentView, DesignationFailure, DetectFailure,
+    DetectReceiptView, DetectedSpanView, DowngradeReason, FactFieldPath, GenericRelationSlot,
+    IdentityRuleView, LinkFailure, LinkKind, Modality, OpenedRoleView, PlacementFailure, Polarity,
+    PredicateResolution, PropertyValues, QuantityBoundView, QuantitySpans, QuantityUnit,
+    QuestionView, RecallTimeWindowWire, RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis,
+    ReferenceLabelView, ReferenceResolutionView, ReferentKey, RefusalDetail, RefusalWords,
+    RelationRole, RoleReferenceView, SchemaGenerationId, SchemaRederivationState,
+    SlotDowngradeView, SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset,
 };
 use crate::wire::types::{MAX_OCCURRENCE_QUOTE_BYTES, MAX_PARTICIPANTS};
 
@@ -536,8 +537,34 @@ http_object! {
         PartOf,
         /// The source states a newer value of a fact the target stated.
         Supersedes,
-        #[serde(other)]
-        Unknown,
+        /// The target is the next memory of the source's thread.
+        ContinuedBy,
+    }
+}
+
+http_object! {
+    /// The kind of a memory-graph edge event: a memory-to-memory link kind,
+    /// a memory's mention of an entity, or a typed relation between entities
+    /// whose type is the event's `relation_type_id`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EdgeEventKind {
+        Caused,
+        FollowedBy,
+        DerivedFrom,
+        SimilarTo,
+        Contradicts,
+        Supports,
+        References,
+        PartOf,
+        /// The source states a newer value of a fact the target stated.
+        Supersedes,
+        /// The target is the next memory of the source's thread.
+        ContinuedBy,
+        /// A memory mentions an entity.
+        Mentions,
+        /// A typed relation between two entities.
+        Relation,
     }
 }
 
@@ -615,8 +642,6 @@ http_object! {
     pub enum EdgeEndKind {
         Memory,
         Entity,
-        #[serde(other)]
-        Unknown,
     }
 }
 
@@ -627,8 +652,6 @@ http_object! {
     pub enum EdgeOrigin {
         Explicit,
         AutoDerived,
-        #[serde(other)]
-        Unknown,
     }
 }
 
@@ -4177,13 +4200,13 @@ impl SimilarQuery {
     /// Returns a configuration error for an out-of-range limit or score.
     pub fn validate(&self) -> Result<(), super::BrainHttpError> {
         if self.limit.is_some_and(|limit| !(1..=100).contains(&limit)) {
-            return Err(super::BrainHttpError::config("limit must be in 1..=100"));
+            return Err(crate::http::failure::config("limit must be in 1..=100"));
         }
         if self
             .min_score
             .is_some_and(|score| !(0.0..=1.0).contains(&score))
         {
-            return Err(super::BrainHttpError::config(
+            return Err(crate::http::failure::config(
                 "min_score must be finite and in 0..=1",
             ));
         }
@@ -4411,7 +4434,7 @@ impl MemoryInspectQuery {
             .section_limit
             .is_some_and(|limit| !(1..=200).contains(&limit))
         {
-            return Err(super::BrainHttpError::config(
+            return Err(crate::http::failure::config(
                 "section_limit must be an integer from 1 to 200",
             ));
         }
@@ -6931,6 +6954,27 @@ http_object! {
         pub consolidation_pending: u64,
         #[serde(deserialize_with = "SpaceStatus::failed_writes")]
         pub failed_writes: u64,
+        /// Open entities waiting under the identity keys their referring
+        /// roles carried. Each resolves whenever identity arrives for one of
+        /// its keys; neither verdict waits for them.
+        #[serde(deserialize_with = "SpaceStatus::open_references")]
+        pub open_references: u64,
+        /// Open references with a review proposal pending against the
+        /// confirmed entities holding their key. Neither verdict waits for
+        /// them.
+        #[serde(deserialize_with = "SpaceStatus::ambiguous_references")]
+        pub ambiguous_references: u64,
+        /// Referring roles the space's current publications keep as their
+        /// words because they carry no key any identity could resolve. They
+        /// never become entities and close only when the memory publishes
+        /// again without them or is forgotten; neither verdict waits for
+        /// them.
+        #[serde(deserialize_with = "SpaceStatus::unkeyed_references")]
+        pub unkeyed_references: u64,
+        /// Facts refused when they were composed, such as a malformed
+        /// extraction. They are not failed writes.
+        #[serde(deserialize_with = "SpaceStatus::refused_facts")]
+        pub refused_facts: u64,
         #[serde(deserialize_with = "serde::Deserialize::deserialize")]
         pub first_failure: Option<SpaceStatusFailure>,
         #[serde(deserialize_with = "serde::Deserialize::deserialize")]
@@ -7118,6 +7162,10 @@ impl SpaceStatus {
         temporal_edges_pending,
         consolidation_pending,
         failed_writes,
+        open_references,
+        ambiguous_references,
+        unkeyed_references,
+        refused_facts,
         processing_lag,
         processing_lag_budget,
     );
@@ -8230,7 +8278,7 @@ http_object! {
         pub from_id: String,
         pub to_kind: EdgeEndKind,
         pub to_id: String,
-        pub kind: EdgeKind,
+        pub kind: EdgeEventKind,
         pub relation_type_id: Option<u32>,
         pub weight: f32,
         pub relation_id: Option<String>,

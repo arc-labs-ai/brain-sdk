@@ -560,6 +560,13 @@
      "name": "path",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "detail",
+     "serde": {
+      "deserialize_with": "present"
+     },
+     "shape": "opt(RefusalDetail)"
     }
    ],
    "serde": {
@@ -4621,6 +4628,52 @@
     }
    ]
   },
+  "OpenedRoleView": {
+   "fields": [
+    {
+     "name": "ordinal",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "path",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "slot",
+     "serde": {},
+     "shape": "StructuralSlot"
+    },
+    {
+     "name": "label",
+     "serde": {},
+     "shape": "ReferenceLabelView"
+    },
+    {
+     "name": "key",
+     "serde": {
+      "deserialize_with": "present"
+     },
+     "shape": "opt(ReferentKey)"
+    },
+    {
+     "name": "words",
+     "serde": {
+      "deserialize_with": "present"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cause",
+     "serde": {},
+     "shape": "PlacementFailure"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "PermissionsDto": {
    "fields": [
     {
@@ -7900,6 +7953,27 @@
     }
    ]
   },
+  "ReceiptRows<OpenedRoleView>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {
+      "deserialize_with": "deserialize_bounded_rows::<_, _, DERIVATION_RECEIPT_MAX_ROWS>"
+     },
+     "shape": "list(OpenedRoleView)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "returned",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "ReceiptRows<SlotDowngradeView>": {
    "fields": [
     {
@@ -9133,6 +9207,26 @@
      "shape": "int"
     },
     {
+     "name": "open_references",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "ambiguous_references",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "unkeyed_references",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "refused_facts",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "first_failure",
      "serde": {},
      "shape": "opt(SpaceStatusFailureDto)"
@@ -10336,13 +10430,19 @@
      "name": "ReplacedValueDenied"
     },
     {
-     "name": "UnresolvedReference"
+     "name": "AgentDesignationIgnored"
     },
     {
      "name": "TimeInvalidRecurrence"
     },
     {
      "name": "TimeRecurringPoint"
+    },
+    {
+     "name": "SameAsMalformed"
+    },
+    {
+     "name": "SameAsNoEntity"
     }
    ]
   },
@@ -10405,6 +10505,9 @@
     },
     {
      "name": "InvalidQuantityReference"
+    },
+    {
+     "name": "SelfRelation"
     }
    ]
   },
@@ -10897,6 +11000,11 @@
        "name": "outcomes",
        "serde": {},
        "shape": "ReceiptRows<ComposeReceiptRowView>"
+      },
+      {
+       "name": "opened",
+       "serde": {},
+       "shape": "ReceiptRows<OpenedRoleView>"
       }
      ],
      "name": "Completed"
@@ -10968,6 +11076,16 @@
     },
     {
      "name": "Source"
+    }
+   ]
+  },
+  "DesignationFailure": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Uncited"
     }
    ]
   },
@@ -11079,9 +11197,6 @@
     },
     {
      "name": "Entity"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -11095,9 +11210,6 @@
     },
     {
      "name": "AutoDerived"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -11571,6 +11683,11 @@
        "name": "outcomes",
        "serde": {},
        "shape": "InspectPageDto<ComposeReceiptRowView>"
+      },
+      {
+       "name": "opened",
+       "serde": {},
+       "shape": "ReceiptRows<OpenedRoleView>"
       }
      ],
      "name": "Completed"
@@ -11961,6 +12078,19 @@
       }
      ],
      "name": "HistoryChanged"
+    }
+   ]
+  },
+  "LinkFailure": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "NoWindowFact"
+    },
+    {
+     "name": "NoPriorFact"
     }
    ]
   },
@@ -12476,6 +12606,28 @@
     },
     {
      "name": "KindMismatch"
+    }
+   ]
+  },
+  "PlacementFailure": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "NoAgent"
+    },
+    {
+     "name": "NoIdentity"
+    },
+    {
+     "name": "Contradicted"
+    },
+    {
+     "name": "NoReferent"
+    },
+    {
+     "name": "NoMembers"
     }
    ]
   },
@@ -14026,6 +14178,79 @@
     },
     {
      "name": "Generic"
+    }
+   ]
+  },
+  "ReferentKey": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Name"
+    },
+    {
+     "name": "Description"
+    }
+   ]
+  },
+  "RefusalDetail": {
+   "serde": {
+    "deny_unknown_fields": true,
+    "rename_all": "snake_case",
+    "tag": "kind"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "relation",
+       "serde": {
+        "deserialize_with": "present"
+       },
+       "shape": "opt(string)"
+      },
+      {
+       "name": "slot",
+       "serde": {},
+       "shape": "StructuralSlot"
+      },
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "ReferenceLabelView"
+      },
+      {
+       "name": "words",
+       "serde": {
+        "deserialize_with": "present"
+       },
+       "shape": "opt(string)"
+      },
+      {
+       "name": "cause",
+       "serde": {},
+       "shape": "DesignationFailure"
+      }
+     ],
+     "name": "Role"
+    },
+    {
+     "fields": [
+      {
+       "name": "relation",
+       "serde": {
+        "deserialize_with": "present"
+       },
+       "shape": "opt(string)"
+      },
+      {
+       "name": "cause",
+       "serde": {},
+       "shape": "LinkFailure"
+      }
+     ],
+     "name": "Link"
     }
    ]
   },

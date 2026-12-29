@@ -25,6 +25,7 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
+use crate::confidential_transport::Confidentiality;
 use crate::error::{BrainError, Result, WaitSettledError};
 use crate::mux::HandshakeOutcome;
 use crate::mux::{MuxConnection, Subscription};
@@ -437,7 +438,8 @@ impl RecallAnswer {
 pub struct BrainClient {
     conn: MuxConnection<BrainStream>,
     connection: ConnectionInfo,
-    allows_provider_keys: bool,
+    /// Whether this connection may carry a provider key.
+    confidentiality: Confidentiality,
     /// Deadline a [`WaitMode::Derived`] ENCODE runs under, carried from the
     /// config so [`Self::encode`] can apply it per request.
     derived_write_timeout: Option<Duration>,
@@ -672,7 +674,7 @@ impl BrainClient {
     /// multiplexed client. Factored out so the path is exercised by in-process
     /// tests over a loopback socket.
     async fn handshake_over(stream: BrainStream, config: ClientConfig) -> Result<Self> {
-        let allows_provider_keys = stream.allows_provider_keys();
+        let confidentiality = Confidentiality::of_stream(&stream);
         let hello = HelloPayload {
             client_id: config.client_id,
             protocol_version: 1,
@@ -699,7 +701,7 @@ impl BrainClient {
         Ok(Self {
             conn: conn.with_retry_policy(config.retry),
             connection,
-            allows_provider_keys,
+            confidentiality,
             derived_write_timeout: config.derived_write_timeout,
         })
     }
@@ -1561,7 +1563,7 @@ impl BrainClient {
         request: &LlmCredentialPutRequest,
         options: &CallOptions,
     ) -> Result<Answered<LlmCredentialPutResponse>> {
-        if !self.allows_provider_keys {
+        if !self.confidentiality.allows_provider_keys() {
             return Err(BrainError::InsecureTransport);
         }
         self.unary(
@@ -1652,7 +1654,7 @@ impl BrainClient {
         request: &EmbedCredentialPutRequest,
         options: &CallOptions,
     ) -> Result<Answered<EmbedCredentialPutResponse>> {
-        if !self.allows_provider_keys {
+        if !self.confidentiality.allows_provider_keys() {
             return Err(BrainError::InsecureTransport);
         }
         self.unary(

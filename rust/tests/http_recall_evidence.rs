@@ -26,7 +26,8 @@ fn entity_claim() -> Value {
             "classes": ["dog"]
         },
         "polarity": "positive", "modality": "actual", "kind": "state",
-        "event_at_unix_nanos": 9_007_199_254_740_993_u64, "currency": "current",
+        "event_at_unix_nanos": 9_007_199_254_740_993_u64, "assertion_times": [],
+        "currency": "current",
         "sources": {"count": 1, "first": [{"memory_id": "1", "session_ordinal": 4}]}
     })
 }
@@ -38,7 +39,7 @@ fn literal_claim() -> Value {
         "relation": {"class": "sense", "label": "reduces"},
         "value": {"type": "literal", "text": "glare"},
         "polarity": "negative", "modality": "possible", "kind": "event",
-        "event_at_unix_nanos": null, "currency": "superseded",
+        "event_at_unix_nanos": null, "assertion_times": [], "currency": "superseded",
         "sources": {"count": 4, "first": [
             {"memory_id": "1", "session_ordinal": null},
             {"memory_id": "2", "session_ordinal": null},
@@ -61,7 +62,7 @@ fn recall_set() -> Value {
                 "relation": {"class": "holding", "label": "has"},
                 "value": {"type": "quantity", "value": "2.5", "high": "3", "unit": "kg"},
                 "polarity": "positive", "modality": "intended", "kind": "state",
-                "event_at_unix_nanos": null, "currency": "ended",
+                "event_at_unix_nanos": null, "assertion_times": [], "currency": "ended",
                 "sources": {"count": 0, "first": []}
             },
             "role": "subject",
@@ -139,6 +140,7 @@ fn http_recall_fixture() -> Value {
     fixture["relevance"] = json!("matched");
     fixture["settled_through_lsn"] = json!("0");
     fixture["accepted_write_lsn"] = json!("0");
+    fixture["checked_answer"] = Value::Null;
     fixture
 }
 
@@ -670,7 +672,10 @@ fn recall_path() -> Value {
     json!({
         "anchor": {"entity": ada(), "operand": 0, "ambiguous": false},
         "edges": [{
-            "statement": "33333333-3333-3333-3333-333333333333",
+            "evidence": {
+                "type": "claim",
+                "statement_id": "33333333-3333-3333-3333-333333333333"
+            },
             "relation": {"class": "sense", "label": "sees"},
             "direction": "forward",
             "from": ada(),

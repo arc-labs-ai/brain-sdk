@@ -43,7 +43,7 @@ fn hit_claim(holder: &Value, value: &Value) -> Value {
         "relation": {"class": "property", "label": "pet", "cardinality": "one"},
         "value": value,
         "polarity": "positive", "modality": "actual", "kind": "state",
-        "event_at_unix_nanos": null, "currency": "current",
+        "event_at_unix_nanos": null, "assertion_times": [], "currency": "current",
         "sources": {"count": 1, "first": [{"memory_id": "1", "session_ordinal": 4}]}
     })
 }

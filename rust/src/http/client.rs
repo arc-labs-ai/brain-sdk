@@ -12,14 +12,19 @@ use tokio::time::Instant;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::error::INSECURE_TRANSPORT_MESSAGE;
-use crate::url::is_loopback;
+use crate::confidential_transport::{is_loopback_host, INSECURE_TRANSPORT_MESSAGE};
+use crate::http_config;
+
+pub use crate::http_config::BrainHttpClientConfig;
 
 use reqwest::header::{HeaderName, HeaderValue};
 
 use super::error::BrainHttpError;
+use super::failure;
+use super::feed;
 use super::protocol_error;
 use super::retry::HttpRetryPolicy;
+use super::retry_schedule::RetrySchedule;
 use super::sse::Subscription;
 use super::types::{
     Capabilities, CreateEntityInput, CreateEntityResult, CreateRelationInput, CreateRelationResult,
@@ -55,38 +60,6 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
 /// The default per-request timeout: a hung Brain must not hang the caller.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Configuration produced by consuming a [`crate::BrainUrl`]. The credential
-/// is private so callers can pass this seam to the client without a raw-key
-/// getter.
-pub struct BrainHttpClientConfig {
-    pub(crate) api_key: String,
-    pub(crate) base_url: String,
-    pub(crate) timeout: Duration,
-}
-
-impl BrainHttpClientConfig {
-    /// The endpoint requests are appended to, without the credential.
-    #[must_use]
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-}
-
-/// Redacting `Debug`, written by hand rather than derived.
-///
-/// This struct holds a live credential. A derived `Debug` is one log line away
-/// from putting it in a file, and request logging is exactly the kind of thing
-/// added later by someone who has not read this file.
-impl core::fmt::Debug for BrainHttpClientConfig {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("BrainHttpClientConfig")
-            .field("api_key", &"<redacted>")
-            .field("base_url", &self.base_url)
-            .field("timeout", &self.timeout)
-            .finish()
-    }
-}
-
 /// Build the underlying `reqwest` client with a request timeout. Falls back to
 /// the default client if the builder rejects the config (never happens for a
 /// plain timeout, but we avoid a panic either way).
@@ -108,7 +81,7 @@ fn provider_key_http(base: &str, timeout: Duration) -> Result<reqwest::Client, B
         Ok(url)
             if url.scheme() == "http"
                 && url.host_str().is_some_and(|host| {
-                    is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+                    is_loopback_host(host.trim_start_matches('[').trim_end_matches(']'))
                 }) =>
         {
             builder.no_proxy()
@@ -125,7 +98,7 @@ fn provider_key_http(base: &str, timeout: Duration) -> Result<reqwest::Client, B
         }
     };
     builder.build().map_err(|err| {
-        BrainHttpError::transport(format!(
+        failure::transport(format!(
             "building provider credential HTTP client failed: {err}"
         ))
     })
@@ -259,16 +232,14 @@ fn is_slug(raw: &str) -> bool {
 }
 
 fn invalid_space() -> BrainHttpError {
-    BrainHttpError::config(
+    failure::config(
         "space must be a space UUID or a slug: lowercase a-z, 0-9, '-', '.', '_', \
          1-63 characters, starting with a letter or digit",
     )
 }
 
 fn invalid_subject() -> BrainHttpError {
-    BrainHttpError::config(
-        "subject must be non-empty printable ASCII with no surrounding whitespace",
-    )
+    failure::config("subject must be non-empty printable ASCII with no surrounding whitespace")
 }
 
 /// What a route addresses, which decides the scope headers it carries.
@@ -340,8 +311,9 @@ impl BrainHttpClient {
         Self::from_url(crate::BrainUrl::from_env()?)
     }
 
-    pub(crate) fn from_config(config: BrainHttpClientConfig) -> Self {
-        Self::configured(config.api_key, config.base_url, config.timeout)
+    fn from_config(config: BrainHttpClientConfig) -> Self {
+        let settings = http_config::into_settings(config);
+        Self::configured(settings.api_key, settings.base_url, settings.timeout)
     }
 
     /// Authenticate as `api_key` against `base_url`. Uses the
@@ -407,7 +379,7 @@ impl BrainHttpClient {
     ) -> Result<Self, BrainHttpError> {
         let api_key = api_key.into();
         if api_key.is_empty() {
-            return Err(BrainHttpError::config("api_key is required"));
+            return Err(failure::config("api_key is required"));
         }
         // A credential read from an env file with a trailing newline is the
         // ordinary way a control character gets into a bearer token, and the
@@ -423,7 +395,7 @@ impl BrainHttpClient {
         // with a non-ASCII letter in it.
         if api_key.chars().any(|c| c.is_ascii_control() && c != '\t') {
             // The message names no part of the key, because it is a credential.
-            return Err(BrainHttpError::config(
+            return Err(failure::config(
                 "api_key must not contain control characters",
             ));
         }
@@ -450,7 +422,7 @@ impl BrainHttpClient {
                 // `None` covers both "no `://` at all" and "the text before it
                 // is not a scheme"; both read as "no scheme", as in Python.
                 let named = other.unwrap_or("no");
-                return Err(BrainHttpError::config(format!(
+                return Err(failure::config(format!(
                     "base_url must be http:// or https://, got {named} scheme"
                 )));
             }
@@ -532,7 +504,7 @@ impl BrainHttpClient {
         let key = key.into();
         if !(1..=255).contains(&key.len()) || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
         {
-            return Err(BrainHttpError::config(
+            return Err(failure::config(
                 "idempotency key must be 1–255 visible ASCII characters",
             ));
         }
@@ -1752,7 +1724,7 @@ impl BrainHttpClient {
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()
             .await
-            .map_err(|e| BrainHttpError::transport(format!("subscribe to {url} failed: {e}")))?;
+            .map_err(|e| failure::transport(format!("subscribe to {url} failed: {e}")))?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -1760,10 +1732,8 @@ impl BrainHttpClient {
             let text = resp
                 .text()
                 .await
-                .map_err(|e| BrainHttpError::transport(format!("read body from {url}: {e}")))?;
-            return Err(
-                BrainHttpError::from_body(status.as_u16(), &text).with_request_id(request_id)
-            );
+                .map_err(|e| failure::transport(format!("read body from {url}: {e}")))?;
+            return Err(failure::from_body(status.as_u16(), &text).with_request_id(request_id));
         }
         let content_type = resp
             .headers()
@@ -1782,7 +1752,7 @@ impl BrainHttpClient {
                     .with_request_id(response_request_id(resp.headers())),
             );
         }
-        Ok(Subscription::new(resp))
+        Ok(feed::open(resp))
     }
 
     /// Send with overload retries and additional transient retries for idempotent verbs.
@@ -1880,6 +1850,7 @@ impl BrainHttpClient {
             .or_else(|| write.then(|| uuid::Uuid::new_v4().simple().to_string()));
         let trace = crate::otel::current_context();
         let mut attempt = 1u32;
+        let schedule = RetrySchedule::new(&self.retry);
         let mut remaining = self.retry.max_total_wait;
         loop {
             match self
@@ -1904,14 +1875,14 @@ impl BrainHttpClient {
                     if (write && key.as_deref().map_or(true, str::is_empty))
                         || !(idempotent || refused_before_execution)
                         || err.code == "protocol"
-                        || !self.retry.should_retry(attempt, &err, retry_after)
+                        || !schedule.should_retry(attempt, &err, retry_after)
                     {
                         return Err(*err);
                     }
                     let delay = if refused_before_execution {
                         self.retry.overload_delay(attempt, retry_after, remaining)
                     } else {
-                        Some(self.retry.sleep_delay(attempt, retry_after))
+                        Some(schedule.sleep_delay(attempt, retry_after))
                     };
                     let Some((delay, next)) = delay
                         .and_then(|delay| remaining.checked_sub(delay).map(|next| (delay, next)))
@@ -1961,17 +1932,14 @@ impl BrainHttpClient {
         if let Some(requests) = &self.request_log {
             let request = rb.build().expect("build request for mock HTTP transport");
             requests.lock().unwrap().push(request);
-            return Err((
-                Box::new(BrainHttpError::from_body(400, "mock response")),
-                None,
-            ));
+            return Err((Box::new(failure::from_body(400, "mock response")), None));
         }
         let resp = rb.send().await.map_err(|e| {
             let message = format!("request to {url} failed: {e}");
             let error = if headers.strict_response && e.is_builder() {
                 protocol_error(message)
             } else {
-                BrainHttpError::transport(message)
+                failure::transport(message)
             };
             (Box::new(error), None)
         })?;
@@ -1980,17 +1948,14 @@ impl BrainHttpClient {
         let server_request_id = response_request_id(resp.headers());
         let text = resp.text().await.map_err(|e| {
             (
-                Box::new(BrainHttpError::transport(format!(
-                    "read body from {url}: {e}"
-                ))),
+                Box::new(failure::transport(format!("read body from {url}: {e}"))),
                 None,
             )
         })?;
         if !status.is_success() {
             return Err((
                 Box::new(
-                    BrainHttpError::from_body(status.as_u16(), &text)
-                        .with_request_id(server_request_id),
+                    failure::from_body(status.as_u16(), &text).with_request_id(server_request_id),
                 ),
                 retry_after,
             ));

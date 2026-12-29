@@ -326,12 +326,27 @@ def test_wire_enum_refuses_a_bool_a_float_and_text() -> None:
 def test_an_int_enum_field_refuses_an_undeclared_discriminant() -> None:
     link = {"source": 1, "target": 2, "kind": 8, "weight": 0.5, "txn_id": None}
     assert t.LinkRequest.from_map(link).kind == 8
-    with pytest.raises(ValueError, match="unknown EdgeKind discriminant: 9"):
-        t.LinkRequest.from_map({**link, "kind": 9})
+    with pytest.raises(ValueError, match="unknown EdgeKind discriminant: 10"):
+        t.LinkRequest.from_map({**link, "kind": 10})
     forget = {"memory_id": 1, "mode": 1, "txn_id": None}
     assert t.ForgetRequest.from_map(forget).mode == 1
     with pytest.raises(ValueError, match="unknown ForgetMode discriminant: 2"):
         t.ForgetRequest.from_map({**forget, "mode": 2})
+
+
+def test_a_memory_edge_kind_past_continued_by_is_refused() -> None:
+    link = {"source": 1, "target": 2, "kind": 9, "weight": 0.5, "txn_id": None}
+    assert t.LinkRequest.from_map(link).kind == t.EdgeKind.CONTINUED_BY
+    for kind in (10, 11, 255):
+        with pytest.raises(ValueError, match=f"unknown EdgeKind discriminant: {kind}"):
+            t.LinkRequest.from_map({**link, "kind": kind})
+
+
+def test_a_graph_edge_kind_past_continued_by_is_refused() -> None:
+    edge = {"from_id": bytes(16), "to_id": bytes([1] * 16), "kind": 13, "label": "continued_by"}
+    assert t.GraphEdge.from_map(edge).kind == t.GraphEdgeKindWire.CONTINUED_BY
+    with pytest.raises(ValueError, match="unknown GraphEdgeKindWire discriminant: 14"):
+        t.GraphEdge.from_map({**edge, "kind": 14, "label": "next"})
 
 
 def test_an_optional_int_enum_field_passes_null_and_checks_the_rest() -> None:

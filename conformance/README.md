@@ -68,3 +68,20 @@ relations, a claim with no stated validity, a `generic` reference, and compose
 refusals located at every fact field the engine names; the second carries a
 compose stage that failed `declined`. Each SDK decodes both and re-encodes them
 to the same CBOR value.
+
+## Compose refusal details and opened roles in SDK-owned fixtures
+
+`write-receipt-inspect.bin`, `write-receipt-derived-encode.bin` and both
+`brain-encoded/` inspect bodies carry the compose receipt's current shape:
+every compose refusal has a `detail` (`null` unless the reason is
+`invalid_reference`) and every completed compose stage has `opened` with
+`rows`, `total` and `returned`. The receipt fixtures open one described
+subject (`standby generator`, `no_identity`); the `brain-encoded/` bodies open
+none. Their synthetic `invalid_reference` rows carry a placeholder role detail
+(`subject`, `described`, `blank`, no relation or words): those rows locate a
+refusal at every fact field path and do not describe a real designation.
+brain-protocol's own serde accepted each body and re-encoded it byte for byte
+before it was written.
+The two inspect entries in `multihop-vectors.json` carry the same shape with
+no opened roles; `bad_resp_inspect_counts` is still refused by brain-protocol
+for its page total alone.

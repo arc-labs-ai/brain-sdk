@@ -220,6 +220,30 @@ describe("enumerations", () => {
     expect(out.degraded).toBeUndefined();
   });
 
+  it("names a continued_by edge and refuses an edge kind from a later build", async () => {
+    const answer = (kind: string) => ({
+      sets: [],
+      paths: [],
+      checked_answer: null,
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+      shape: "list",
+      evidence_complete: true,
+      memories: [{ ...HIT, edges: [{ target: "7", kind, weight: 1 }] }],
+      shape_disposition: "honoured",
+      relevance: "answered",
+      claims: [],
+      is_final: true,
+      cumulative_count: 1,
+    });
+    const { client } = edge(answer("continued_by"), answer("a_kind_from_tomorrow"));
+    const out = await client.recall({ query: "kettle" });
+    expect(out.memories[0]?.edges?.map((link) => link.kind)).toEqual(["continued_by"]);
+    await expect(client.recall({ query: "kettle" })).rejects.toThrow(
+      new TypeError("Invalid enumerated response value"),
+    );
+  });
+
   it("names the pipeline part a recall was read without, an unknown part as unknown", async () => {
     const body = (degraded: string) => ({
       sets: [],
@@ -542,7 +566,7 @@ describe("change feed", () => {
       from_id: "1",
       to_kind: "entity",
       to_id: "00000000-0000-0000-0000-000000000002",
-      kind: "a_kind_from_tomorrow",
+      kind: "mentions",
       relation_type_id: null,
       weight: 1,
       relation_id: null,
@@ -588,7 +612,7 @@ describe("change feed", () => {
     expect(event.event.edge).toMatchObject({
       fromKind: "memory",
       toKind: "entity",
-      kind: "unknown",
+      kind: "mentions",
       origin: "auto_derived",
     });
     if (receipt?.kind !== "receipt") throw new Error("expected a receipt");

@@ -542,6 +542,21 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
           rows: [{ ordinal: 1, outcome: { kind: "decoded" } }],
           total: 1,
         },
+        opened: {
+          rows: [
+            {
+              ordinal: 1,
+              path: "facts[0].roles[0]",
+              slot: "subject",
+              label: "described",
+              key: "description",
+              words: "standby generator",
+              cause: "no_identity",
+            },
+          ],
+          total: 1,
+          returned: 1,
+        },
       },
       admit: {
         kind: "completed",
@@ -666,7 +681,12 @@ it("keeps refusal paths and repeated repairs in inspect and derived encode recei
           { ordinal: 1, outcome: { kind: "decoded" } },
           {
             ordinal: 2,
-            outcome: { kind: "rejected", reason: "malformed_time", path: "facts[1].time.value" },
+            outcome: {
+              kind: "rejected",
+              reason: "malformed_time",
+              path: "facts[1].time.value",
+              detail: null,
+            },
           },
         ],
       },
@@ -716,13 +736,25 @@ it.each([
     { ordinal: 2, outcome: "decoded", time_path: null },
   ],
   [
+    "a refusal without its detail field",
+    "compose",
+    "outcomes",
+    1,
+    {
+      ordinal: 2,
+      outcome: { rejected: { reason: "malformed_time", path: "facts[1].time.value" } },
+    },
+  ],
+  [
     "an out-of-range index",
     "compose",
     "outcomes",
     1,
     {
       ordinal: 2,
-      outcome: { rejected: { reason: "malformed_time", path: "facts[1].roles[65536].quote" } },
+      outcome: {
+        rejected: { reason: "malformed_time", path: "facts[1].roles[65536].quote", detail: null },
+      },
     },
   ],
   [
@@ -892,12 +924,102 @@ it("names an unsourced denial among compose refusals", () => {
   expect(composeReasons).toContain("unsourced_denial");
 });
 
-it("refuses a speech act at its path and reports an unresolved reference at the role ref", () => {
+it("refuses a speech act at its path and reports an ignored agent designation at the role name", () => {
   expect(composeReasons).toContain("speech_act");
-  expect(admissionDiagnosticKinds).toContain("unresolved_reference");
+  expect(admissionDiagnosticKinds).toContain("agent_designation_ignored");
+  expect(admissionDiagnosticKinds).not.toContain("unresolved_reference");
   expect(isFactFieldPath("facts[0].speech_act")).toBe(true);
-  expect(isDiagnosticPath("unresolved_reference", "facts[0].roles[1].ref")).toBe(true);
-  expect(isDiagnosticPath("unresolved_reference", null)).toBe(false);
+  expect(isDiagnosticPath("agent_designation_ignored", "facts[1].roles[0].name")).toBe(true);
+  expect(isDiagnosticPath("agent_designation_ignored", null)).toBe(false);
+});
+
+it.each(["same_as_malformed", "same_as_no_entity"] as const)(
+  "reports the dropped same-as claim %s at the role's same_as and refuses it without a path",
+  (kind) => {
+    // Ops ticket "db-7, which ops call Bluebird": the claim is dropped.
+    const withDiagnostic = (path: string | null): Uint8Array => {
+      const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+      const raw = fromCbor(bytes, true) as Map<string, unknown>;
+      const receipt = (raw.get("assertion_inspect") as Map<string, unknown>).get("receipt") as Map<
+        string,
+        unknown
+      >;
+      const admit = (receipt.get("admit") as Map<string, unknown>).get("completed") as Map<
+        string,
+        unknown
+      >;
+      const rows = (admit.get("diagnostics") as Map<string, unknown>).get("rows") as Map<
+        string,
+        unknown
+      >[];
+      rows[0]!.set("kind", kind).set("path", path);
+      return toCbor(raw);
+    };
+    expect(admissionDiagnosticKinds).toContain(kind);
+    const bytes = withDiagnostic("facts[0].roles[1].same_as");
+    const decoded = decodeMemoryInspectResponse(bytes);
+    const admit = decoded.assertionInspect?.receipt?.admit;
+    if (admit?.kind !== "completed") throw new Error("expected a completed admission receipt");
+    expect(admit.diagnostics.rows[0]).toEqual({
+      ordinal: 1,
+      kind,
+      path: "facts[0].roles[1].same_as",
+    });
+    expectBytesEqual(encodeMemoryInspectResponse(decoded), bytes, kind);
+    expect(() => decodeMemoryInspectResponse(withDiagnostic(null))).toThrow(
+      "invalid admission diagnostic path",
+    );
+  },
+);
+
+it("decodes a fact refused as a self relation as a dropped admission and refuses an unknown reason", () => {
+  // Ledger "Halvorsen Freight invoiced Halvorsen Freight", both roles citing
+  // the first mention: the fact is dropped as a self relation.
+  const withDropReason = (reason: unknown): Uint8Array => {
+    const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+    const raw = fromCbor(bytes, true) as Map<string, unknown>;
+    const receipt = (raw.get("assertion_inspect") as Map<string, unknown>).get("receipt") as Map<
+      string,
+      unknown
+    >;
+    const admit = (receipt.get("admit") as Map<string, unknown>).get("completed") as Map<
+      string,
+      unknown
+    >;
+    const rows = (admit.get("outcomes") as Map<string, unknown>).get("rows") as Map<
+      string,
+      unknown
+    >[];
+    rows[0]!.set("disposition", new Map([["dropped", reason]]));
+    return toCbor(raw);
+  };
+  const bytes = withDropReason("self_relation");
+  const decoded = decodeMemoryInspectResponse(bytes);
+  const admit = decoded.assertionInspect?.receipt?.admit;
+  if (admit?.kind !== "completed") throw new Error("expected a completed admission receipt");
+  expect(admit.outcomes.rows[0]?.disposition).toEqual({ kind: "dropped", reason: "self_relation" });
+  expectBytesEqual(encodeMemoryInspectResponse(decoded), bytes, "self_relation drop");
+  for (const unknown of ["self_reference", "SelfRelation", ""]) {
+    expect(() => decodeMemoryInspectResponse(withDropReason(unknown))).toThrow(
+      "unknown text enum variant",
+    );
+  }
+  expect(() => decodeMemoryInspectResponse(withDropReason(13))).toThrow(CborError);
+});
+
+it("locates a role's same_as claim and refuses one outside a role", () => {
+  expect(isFactFieldPath("facts[2].roles[1].same_as")).toBe(true);
+  expect(isFactFieldPath("facts[511].roles[65535].same_as")).toBe(true);
+  expect(isFactFieldPath("facts[0].same_as")).toBe(false);
+  expect(isFactFieldPath("facts[0].circumstances[0].same_as")).toBe(false);
+  expect(isFactFieldPath("facts[0].roles[0].holder.same_as")).toBe(false);
+});
+
+it("locates a role's description and refuses a description outside a role", () => {
+  expect(isFactFieldPath("facts[0].roles[0].description")).toBe(true);
+  expect(isFactFieldPath("facts[511].roles[65535].description")).toBe(true);
+  expect(isFactFieldPath("facts[0].description")).toBe(false);
+  expect(isFactFieldPath("facts[0].circumstances[0].description")).toBe(false);
 });
 
 function inspectReceiptWithComposePath(path: string): Uint8Array {
@@ -926,6 +1048,7 @@ it.each([
   "facts[0].value_time.rule",
   "facts[0].value_time.approximate",
   "facts[0].roles[2].name",
+  "facts[0].roles[2].description",
   "facts[0].roles[2].kind",
   "facts[0].roles[2].holder",
   "facts[0].roles[2].class",
@@ -941,6 +1064,7 @@ it.each([
     kind: "rejected",
     reason: "malformed_time",
     path,
+    detail: null,
   });
   expectBytesEqual(encodeMemoryInspectResponse(inspected), bytes, path);
 });
@@ -1259,6 +1383,10 @@ it.each([
         ["temporal_edges_pending", 0],
         ["consolidation_pending", 0],
         ["failed_writes", 0],
+        ["open_references", 0],
+        ["ambiguous_references", 0],
+        ["unkeyed_references", 0],
+        ["refused_facts", 0],
         ["first_failure", null],
         ["latest_failure", null],
         ["schema_rederivation", progress],
@@ -1286,6 +1414,102 @@ it.each([
     expectBytesEqual(encodeSpaceStatusResponse(status), bytes, state);
   },
 );
+
+type Count = number | bigint;
+
+function quietStatus(counts: [Count, Count, Count, Count]) {
+  return new Map<string, unknown>([
+    ["accepted_write_lsn", 7],
+    ["settled_through_lsn", 7],
+    ["settled", true],
+    ["quiescent", true],
+    ["embedding_pending", 0],
+    ["extraction_pending", 0],
+    ["entity_resolution_pending", 0],
+    ["statement_indexing_pending", 0],
+    ["lexical_publication_pending", 0],
+    ["statement_vectors_queued", 0],
+    ["statement_vectors_in_flight", 0],
+    ["links_pending", 0],
+    ["auto_edges_pending", 0],
+    ["temporal_edges_pending", 0],
+    ["consolidation_pending", 0],
+    ["failed_writes", 0],
+    ["open_references", counts[0]],
+    ["ambiguous_references", counts[1]],
+    ["unkeyed_references", counts[2]],
+    ["refused_facts", counts[3]],
+    ["first_failure", null],
+    ["latest_failure", null],
+    [
+      "schema_rederivation",
+      new Map<string, unknown>([
+        ["schema_generation_id", new Uint8Array(32)],
+        ["state", "idle"],
+        ["scan_complete", false],
+        ["examined", 0],
+        ["replaced", 0],
+        ["skipped", 0],
+        ["pending", 0],
+        ["failed", 0],
+      ]),
+    ],
+    ["processing_lag", 0],
+    ["processing_lag_budget", 1024],
+  ]);
+}
+
+it("native space status carries open, ambiguous and unkeyed references and refused facts as unsigned counts", () => {
+  const bytes = toCbor(quietStatus([0xffff_ffff_ffff_ffffn, 1n << 32n, 1n << 33n, 24]));
+  const status = decodeSpaceStatusResponse(bytes);
+  expect(status).toMatchObject({
+    openReferences: 0xffff_ffff_ffff_ffffn,
+    ambiguousReferences: 1n << 32n,
+    unkeyedReferences: 1n << 33n,
+    refusedFacts: 24n,
+    failedWrites: 0n,
+  });
+  expectBytesEqual(encodeSpaceStatusResponse(status), bytes, "resolution counts");
+});
+
+it("open, ambiguous and unkeyed references and refused facts leave a space settled and quiescent", () => {
+  const status = decodeSpaceStatusResponse(toCbor(quietStatus([3, 2, 5, 1])));
+  expect([status.settled, status.quiescent]).toEqual([true, true]);
+  expect([
+    status.openReferences,
+    status.ambiguousReferences,
+    status.unkeyedReferences,
+    status.refusedFacts,
+  ]).toEqual([3n, 2n, 5n, 1n]);
+});
+
+it.each(["open_references", "ambiguous_references", "unkeyed_references", "refused_facts"])(
+  "refuses a native space status without %s",
+  (name) => {
+    const status = quietStatus([0, 0, 0, 0]);
+    status.delete(name);
+    expect(() => decodeSpaceStatusResponse(toCbor(status))).toThrow(`missing field: ${name}`);
+  },
+);
+
+it.each([["3"], [-1], [3.5], [null], [true]])(
+  "refuses a native space status whose unkeyed_references is %j",
+  (value) => {
+    const status = quietStatus([0, 0, 0, 0]);
+    status.set("unkeyed_references", value);
+    expect(() => decodeSpaceStatusResponse(toCbor(status))).toThrow();
+  },
+);
+
+it("resp_space_status pins the resolution counts the engine reports", () => {
+  expect(decodeSpaceStatusResponse(readBin("resp_space_status"))).toMatchObject({
+    failedWrites: 2n,
+    openReferences: 5n,
+    ambiguousReferences: 1n,
+    unkeyedReferences: 3n,
+    refusedFacts: 4n,
+  });
+});
 
 it("req_schema_validate preserves omitted scope", () => {
   const request = { schemaDocument: "namespace people" };
@@ -1516,6 +1740,7 @@ it.each([false, true])(
                 used: { rows: [ordinal], total: 3, ...next },
                 unused,
                 outcomes: unused,
+                opened: { rows: [], total: 0, returned: 0 },
               },
             },
           },

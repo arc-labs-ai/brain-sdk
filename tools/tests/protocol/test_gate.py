@@ -94,6 +94,35 @@ class ProtocolGateTests(unittest.TestCase):
         self.assertEqual(manifest["structs"]["External"]["fields"][0]["type"], "Inner")
         self.assertEqual(manifest["enums"]["Inner"]["variants"][0]["payload"], "Box<External>")
 
+    def test_manifest_skips_core_types_behind_tuple_member_codecs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory)
+            protocol = archive / "crates/brain-protocol/src"
+            core = archive / "crates/brain-core/src"
+            protocol.mkdir(parents=True)
+            core.mkdir(parents=True)
+            (protocol / "lib.rs").write_text(
+                "pub enum Outcome {\n"
+                '    Refused(#[serde(serialize_with = "to_view", deserialize_with = "from_view")] Encoded),\n'
+                '    Mapped(#[serde(with = "MappedCodec")] Coded),\n'
+                "    Plain(Linked),\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (core / "lib.rs").write_text(
+                "pub struct Encoded { reason: u8, words: Words }\n"
+                "pub struct Words(Box<str>);\n"
+                "pub struct Coded { pub count: u8 }\n"
+                "pub struct Linked { pub count: u8 }\n",
+                encoding="utf-8",
+            )
+            status, generated = generate_committed_manifest(SDK, archive, generate)
+
+        self.assertEqual(status, 0)
+        manifest = json.loads(generated)
+        self.assertEqual(manifest["unparsed"], [])
+        self.assertEqual(set(manifest["structs"]), {"Linked"})
+
     def test_gate_rejects_malformed_nested_serde(self):
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory)

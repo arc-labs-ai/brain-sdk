@@ -167,7 +167,24 @@ EdgeKind = Literal[
     "references",
     "part_of",
     "supersedes",
-    "unknown",
+    "continued_by",
+]
+#: The kind of a memory-graph edge event: a memory-to-memory link kind,
+#: ``mentions`` for a memory's mention of an entity, or ``relation`` for a typed
+#: relation between entities whose type is the event's ``relation_type_id``.
+EdgeEventKind = Literal[
+    "caused",
+    "followed_by",
+    "derived_from",
+    "similar_to",
+    "contradicts",
+    "supports",
+    "references",
+    "part_of",
+    "supersedes",
+    "continued_by",
+    "mentions",
+    "relation",
 ]
 ResolutionTier = Literal[
     "none", "exact", "fuzzy", "embedding", "disambiguated", "created", "unknown"
@@ -185,8 +202,8 @@ TombstoneReason = Literal[
     "retention_expired",
     "unknown",
 ]
-EdgeEndKind = Literal["memory", "entity", "unknown"]
-EdgeOrigin = Literal["explicit", "auto_derived", "unknown"]
+EdgeEndKind = Literal["memory", "entity"]
+EdgeOrigin = Literal["explicit", "auto_derived"]
 UnknownReason = Literal["rebuilding", "unavailable", "unknown"]
 TraceStatus = Literal["ok", "skipped", "failed", "timeout", "unknown"]
 TraceItemKind = Literal["memory", "statement", "entity", "relation", "unknown"]

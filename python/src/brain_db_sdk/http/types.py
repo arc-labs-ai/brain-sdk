@@ -8,6 +8,7 @@ Python, and TypeScript SDKs. Each type parses from the edge's JSON via
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
@@ -19,8 +20,10 @@ from brain_db_sdk._assertion_receipt import (
     ComposeReason,
     ComposeRefusal,
     FactFieldPath,
+    OpenedRoleView,
+    decode_compose_refusal,
     decode_diagnostic_path,
-    decode_fact_field_path,
+    decode_opened_role,
 )
 from brain_db_sdk.wire.types import (
     MAX_PARTICIPANTS,
@@ -57,7 +60,10 @@ from .names import (
     Coverage,
     DeclaredAgent,
     DropReason,
+    EdgeEndKind,
+    EdgeEventKind,
     EdgeKind,
+    EdgeOrigin,
     EmptyReason,
     ExtractorKind,
     IdentityRule,
@@ -4282,44 +4288,32 @@ class ComposeReceiptRow:
             return cls(ordinal, "decoded")
         if not isinstance(outcome, dict) or outcome.keys() != {"rejected"}:
             raise ValueError("invalid compose outcome")
-        refusal = outcome["rejected"]
-        if not isinstance(refusal, dict) or refusal.keys() != {"reason", "path"}:
-            raise ValueError("invalid compose refusal fields")
-        reason = refusal["reason"]
-        if reason not in get_args(ComposeReason):
-            raise ValueError("invalid compose refusal reason")
-        return cls(
-            ordinal,
-            {
-                "rejected": {
-                    "reason": reason,
-                    "path": decode_fact_field_path(refusal["path"]),
-                }
-            },
-        )
+        return cls(ordinal, {"rejected": decode_compose_refusal(outcome["rejected"])})
 
 
 class ComposeRejection(TypedDict):
     compose_rejected: ComposeReason
 
 
-AdmissionReason = (
-    Literal[
-        "invalid_citation",
-        "invalid_reference",
-        "cyclic_reference",
-        "invalid_role_shape",
-        "incompatible_value",
-        "invalid_assertion",
-        "duplicate_identity",
-        "out_of_scope_reference",
-        "stale_reference",
-        "invalid_link",
-        "invalid_time_anchor",
-        "invalid_quantity_reference",
-    ]
-    | ComposeRejection
-)
+PlainAdmissionReason = Literal[
+    "invalid_citation",
+    "invalid_reference",
+    "cyclic_reference",
+    "invalid_role_shape",
+    "incompatible_value",
+    "invalid_assertion",
+    "duplicate_identity",
+    "out_of_scope_reference",
+    "stale_reference",
+    "invalid_link",
+    "invalid_time_anchor",
+    "invalid_quantity_reference",
+    "self_relation",
+]
+"""Why admission dropped a decoded fact. ``self_relation`` refuses a fact whose
+two entity-valued roles bind the same entity from the same cited words; it
+counts with the facts refused."""
+AdmissionReason = PlainAdmissionReason | ComposeRejection
 
 
 class AdmittedAssertion(TypedDict):
@@ -4342,7 +4336,10 @@ class AdmitReceiptRow:
             return cls(d["ordinal"], {"admitted": AssertionId.from_dict(outcome["admitted"])})
         if outcome.keys() == {"dropped"}:
             reason: AdmissionReason = outcome["dropped"]
-            if isinstance(reason, dict) and (
+            if isinstance(reason, str):
+                if reason not in get_args(PlainAdmissionReason):
+                    raise ValueError(f"unknown admission reason: {reason!r}")
+            elif not isinstance(reason, dict) or (
                 reason.keys() != {"compose_rejected"}
                 or reason["compose_rejected"] not in get_args(ComposeReason)
             ):
@@ -4393,6 +4390,8 @@ class ComposeReceipt:
     used: ReceiptRows[int]
     unused: ReceiptRows[int]
     outcomes: ReceiptRows[ComposeReceiptRow]
+    #: The referring roles decoded facts kept open, by ordinal and path.
+    opened: ReceiptRows[OpenedRoleView]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ComposeReceipt:
@@ -4400,6 +4399,7 @@ class ComposeReceipt:
             used=ReceiptRows.from_dict(d["used"], lambda id_: _uint(id_, 32, "finding id")),
             unused=ReceiptRows.from_dict(d["unused"], lambda id_: _uint(id_, 32, "finding id")),
             outcomes=ReceiptRows.from_dict(d["outcomes"], ComposeReceiptRow.from_dict),
+            opened=ReceiptRows.from_dict(d["opened"], decode_opened_role),
         )
 
 
@@ -4537,6 +4537,9 @@ class InspectComposeReceipt:
     used: InspectPage[int]
     unused: InspectPage[int]
     outcomes: InspectPage[ComposeReceiptRow]
+    #: The referring roles decoded facts kept open: bounded receipt rows, not
+    #: an inspect page.
+    opened: ReceiptRows[OpenedRoleView]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> InspectComposeReceipt:
@@ -4544,6 +4547,7 @@ class InspectComposeReceipt:
             used=InspectPage.from_dict(d["used"], lambda id_: _uint(id_, 32, "finding id")),
             unused=InspectPage.from_dict(d["unused"], lambda id_: _uint(id_, 32, "finding id")),
             outcomes=InspectPage.from_dict(d["outcomes"], ComposeReceiptRow.from_dict),
+            opened=ReceiptRows.from_dict(d["opened"], decode_opened_role),
         )
 
 
@@ -5447,6 +5451,21 @@ class SpaceStatus(HttpMetadata):
     #: until it commits.
     consolidation_pending: int
     failed_writes: int
+    #: Open entities waiting under the identity keys their referring roles
+    #: carried; each resolves whenever identity arrives for one of its keys.
+    #: Neither verdict waits for them.
+    open_references: int
+    #: Open references with a review proposal pending against the confirmed
+    #: entities holding their key. Neither verdict waits for them.
+    ambiguous_references: int
+    #: Referring roles the space's current publications keep as their words
+    #: because they carry no key any identity could resolve. They never become
+    #: entities and close only when the memory publishes again without them or
+    #: is forgotten. Neither verdict waits for them.
+    unkeyed_references: int
+    #: Facts refused when they were composed, such as a malformed extraction.
+    #: They are not failed writes.
+    refused_facts: int
     first_failure: SpaceStatusFailure | None
     latest_failure: SpaceStatusFailure | None
     schema_rederivation: SchemaRederivationStatus
@@ -5498,6 +5517,10 @@ class SpaceStatus(HttpMetadata):
                 d["consolidation_pending"], "consolidation_pending"
             ),
             failed_writes=_status_count(d["failed_writes"], "failed_writes"),
+            open_references=_status_count(d["open_references"], "open_references"),
+            ambiguous_references=_status_count(d["ambiguous_references"], "ambiguous_references"),
+            unkeyed_references=_status_count(d["unkeyed_references"], "unkeyed_references"),
+            refused_facts=_status_count(d["refused_facts"], "refused_facts"),
             first_failure=None if first is None else SpaceStatusFailure.from_dict(first),
             latest_failure=None if latest is None else SpaceStatusFailure.from_dict(latest),
             schema_rederivation=SchemaRederivationStatus.from_dict(d["schema_rederivation"]),
@@ -6050,6 +6073,63 @@ class LlmCredentialCheck(HttpMetadata):
 # --- change feed (SSE) -----------------------------------------------------
 
 
+def _uuid_text(value: object, field: str) -> str:
+    try:
+        canonical = str(uuid.UUID(value)) if isinstance(value, str) else None
+    except ValueError:
+        canonical = None
+    if canonical is None or canonical != value:
+        raise ValueError(f"{field} must be a lowercase hyphenated UUID")
+    return canonical
+
+
+def _edge_end_id(kind: EdgeEndKind, value: object, field: str) -> str:
+    """A memory end's id is a 128-bit decimal string; an entity end's a UUID."""
+    if kind == "memory":
+        return _memory_id_decimal(value, field)
+    return _uuid_text(value, field)
+
+
+@dataclass
+class EdgeEvent:
+    """A memory-graph edge change on the change feed."""
+
+    from_kind: EdgeEndKind
+    #: A 128-bit decimal string for a memory end, a UUID for an entity end.
+    from_id: str
+    to_kind: EdgeEndKind
+    to_id: str
+    kind: EdgeEventKind
+    #: The relation type of a ``relation`` edge.
+    relation_type_id: Optional[int]
+    weight: float
+    relation_id: Optional[str]
+    superseded_relation_id: Optional[str]
+    origin: EdgeOrigin
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EdgeEvent:
+        from_kind: EdgeEndKind = decode(EdgeEndKind, d["from_kind"])
+        to_kind: EdgeEndKind = decode(EdgeEndKind, d["to_kind"])
+        relation_type_id = d.get("relation_type_id")
+        return cls(
+            from_kind=from_kind,
+            from_id=_edge_end_id(from_kind, d["from_id"], "edge from_id"),
+            to_kind=to_kind,
+            to_id=_edge_end_id(to_kind, d["to_id"], "edge to_id"),
+            kind=decode(EdgeEventKind, d["kind"]),
+            relation_type_id=(
+                None
+                if relation_type_id is None
+                else _uint(relation_type_id, 32, "edge relation_type_id")
+            ),
+            weight=_list_salience(d["weight"], "edge weight"),
+            relation_id=d.get("relation_id"),
+            superseded_relation_id=d.get("superseded_relation_id"),
+            origin=decode(EdgeOrigin, d["origin"]),
+        )
+
+
 @dataclass
 class SubscriptionEvent:
     event_type: str
@@ -6067,7 +6147,7 @@ class SubscriptionEvent:
     #: variants are a closed set on the edge but an open one here, and a
     #: client that pattern-matches on ``type`` reads the same either way.
     graph: Optional[dict[str, Any]]
-    edge: Optional[dict[str, Any]]
+    edge: Optional[EdgeEvent]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SubscriptionEvent:
@@ -6081,7 +6161,7 @@ class SubscriptionEvent:
             timestamp_unix_nanos=d["timestamp_unix_nanos"],
             lsn=_decimal_uint(d.get("lsn"), "lsn"),
             graph=d.get("graph"),
-            edge=d.get("edge"),
+            edge=None if d.get("edge") is None else EdgeEvent.from_dict(d["edge"]),
         )
 
 

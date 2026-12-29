@@ -602,11 +602,331 @@ pub enum ComposeDisposition {
     Rejected(ComposeRefusal),
 }
 
+/// A rejected compose outcome: its reason, its path and, exactly when the
+/// reason is `invalid_reference`, what it refused. `detail` is always on the
+/// wire, `null` for every other reason.
+///
+/// - Clinical note "she objected", a role quoting words cited nowhere →
+///   `{"reason":"invalid_reference","path":"facts[0].roles[0]","detail":
+///   {"kind":"role","relation":"object","slot":"subject","label":"named",
+///   "words":"Ilse Varga","cause":"uncited"}}`.
+/// - Ticket quote missing → `{"reason":"quote_not_found","path":"facts[1].quote","detail":null}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ComposeRefusalFields")]
 pub struct ComposeRefusal {
-    pub reason: ComposeReason,
-    pub path: FactFieldPath,
+    reason: ComposeReason,
+    path: FactFieldPath,
+    detail: Option<RefusalDetail>,
+}
+
+impl ComposeRefusal {
+    /// A refusal that carries no detail; `invalid_reference` is refused here,
+    /// since it always records what it refused.
+    pub fn new(reason: ComposeReason, path: FactFieldPath) -> Result<Self, &'static str> {
+        if reason == ComposeReason::InvalidReference {
+            return Err("invalid_reference requires its refusal detail");
+        }
+        Ok(Self {
+            reason,
+            path,
+            detail: None,
+        })
+    }
+
+    /// The `invalid_reference` refusal at `path`, recording what it refused.
+    #[must_use]
+    pub const fn unresolved(path: FactFieldPath, detail: RefusalDetail) -> Self {
+        Self {
+            reason: ComposeReason::InvalidReference,
+            path,
+            detail: Some(detail),
+        }
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> ComposeReason {
+        self.reason
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &FactFieldPath {
+        &self.path
+    }
+
+    /// What an `invalid_reference` refusal refused; `None` for every other
+    /// reason.
+    #[must_use]
+    pub const fn detail(&self) -> Option<&RefusalDetail> {
+        self.detail.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComposeRefusalFields {
+    reason: ComposeReason,
+    path: FactFieldPath,
+    #[serde(deserialize_with = "present")]
+    detail: Option<RefusalDetail>,
+}
+
+impl TryFrom<ComposeRefusalFields> for ComposeRefusal {
+    type Error = &'static str;
+
+    fn try_from(fields: ComposeRefusalFields) -> Result<Self, Self::Error> {
+        match fields.detail {
+            Some(detail) if fields.reason == ComposeReason::InvalidReference => {
+                Ok(Self::unresolved(fields.path, detail))
+            }
+            Some(_) => Err("a refusal detail belongs only to invalid_reference"),
+            None => Self::new(fields.reason, fields.path),
+        }
+    }
+}
+
+/// A nullable field that must be present: `null` is absent, a missing field
+/// is refused.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+/// The longest relation or role words a refusal or opening record keeps, in
+/// bytes.
+pub const MAX_REFUSED_WORDS: usize = 255;
+
+/// Words a refusal or an opening record keeps: nonblank, with no leading or
+/// trailing whitespace, and at most [`MAX_REFUSED_WORDS`] bytes. Any other
+/// text is refused, never repaired.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RefusalWords(String);
+
+impl RefusalWords {
+    /// `words` exactly as Brain keeps them; `None` when they are blank,
+    /// untrimmed or longer than [`MAX_REFUSED_WORDS`] bytes.
+    ///
+    /// - `"standby generator"` → kept.
+    /// - `" She"` → `None`.
+    #[must_use]
+    pub fn exact(words: &str) -> Option<Self> {
+        Self::kept(words).then(|| Self(words.to_owned()))
+    }
+
+    fn kept(words: &str) -> bool {
+        !words.is_empty() && words.len() <= MAX_REFUSED_WORDS && words.trim() == words
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RefusalWords {
+    type Error = &'static str;
+
+    fn try_from(words: String) -> Result<Self, Self::Error> {
+        if Self::kept(&words) {
+            Ok(Self(words))
+        } else {
+            Err("refusal words are blank, untrimmed or longer than 255 bytes")
+        }
+    }
+}
+
+impl From<RefusalWords> for String {
+    fn from(words: RefusalWords) -> Self {
+        words.0
+    }
+}
+
+/// What an `invalid_reference` refusal refused.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RefusalDetail {
+    /// A referring role whose name or description cannot designate its
+    /// referent. `relation` is the refused fact's relation and `words` the
+    /// role's spelled words, each `None` when the composer gave none.
+    Role {
+        #[serde(deserialize_with = "present")]
+        relation: Option<RefusalWords>,
+        slot: StructuralSlot,
+        label: ReferenceLabelView,
+        #[serde(deserialize_with = "present")]
+        words: Option<RefusalWords>,
+        cause: DesignationFailure,
+    },
+    /// A fact link naming no fact.
+    Link {
+        #[serde(deserialize_with = "present")]
+        relation: Option<RefusalWords>,
+        cause: LinkFailure,
+    },
+}
+
+/// Why a referring role's name and description cannot designate its
+/// referent; the role's fact is refused rather than kept open.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignationFailure {
+    /// A name or a description spelled nowhere it may be cited from.
+    Uncited,
+}
+
+/// Why a fact's reference to another fact names none.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkFailure {
+    /// The target names no fact of the compose window.
+    NoWindowFact,
+    /// The target names no prior fact the follow-up compose carried.
+    NoPriorFact,
+}
+
+/// One referring role a decoded fact kept open: the compose row's ordinal,
+/// where the role stands, its slot and reference label, the kind of key its
+/// referent waits under (`None` when it is kept as its words), the key's
+/// words else the role's words, and why placement could not place it. A key
+/// always carries its words.
+///
+/// - Ops log "the standby generator tripped" →
+///   `{"ordinal":0,"path":"facts[0].roles[0]","slot":"subject","label":"described",
+///   "key":"description","words":"standby generator","cause":"no_identity"}`.
+/// - Chat "They are so cute" → `{"ordinal":2,"path":"facts[2].roles[0]",
+///   "slot":"subject","label":"pro_form","key":null,"words":"They","cause":"no_referent"}`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "OpenedRoleFields")]
+pub struct OpenedRoleView {
+    ordinal: u32,
+    path: FactFieldPath,
+    slot: StructuralSlot,
+    label: ReferenceLabelView,
+    key: Option<ReferentKey>,
+    words: Option<RefusalWords>,
+    cause: PlacementFailure,
+}
+
+impl OpenedRoleView {
+    /// An opened role; a key without words is refused.
+    pub fn new(
+        ordinal: u32,
+        path: FactFieldPath,
+        slot: StructuralSlot,
+        label: ReferenceLabelView,
+        key: Option<ReferentKey>,
+        words: Option<RefusalWords>,
+        cause: PlacementFailure,
+    ) -> Result<Self, &'static str> {
+        if key.is_some() && words.is_none() {
+            return Err("an opened role's key has no words");
+        }
+        Ok(Self {
+            ordinal,
+            path,
+            slot,
+            label,
+            key,
+            words,
+            cause,
+        })
+    }
+
+    #[must_use]
+    pub const fn ordinal(&self) -> u32 {
+        self.ordinal
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &FactFieldPath {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn slot(&self) -> StructuralSlot {
+        self.slot
+    }
+
+    #[must_use]
+    pub const fn label(&self) -> ReferenceLabelView {
+        self.label
+    }
+
+    /// The kind of key the referent waits under; `None` when it is kept as
+    /// its words.
+    #[must_use]
+    pub const fn key(&self) -> Option<ReferentKey> {
+        self.key
+    }
+
+    #[must_use]
+    pub const fn words(&self) -> Option<&RefusalWords> {
+        self.words.as_ref()
+    }
+
+    #[must_use]
+    pub const fn cause(&self) -> PlacementFailure {
+        self.cause
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenedRoleFields {
+    ordinal: u32,
+    path: FactFieldPath,
+    slot: StructuralSlot,
+    label: ReferenceLabelView,
+    #[serde(deserialize_with = "present")]
+    key: Option<ReferentKey>,
+    #[serde(deserialize_with = "present")]
+    words: Option<RefusalWords>,
+    cause: PlacementFailure,
+}
+
+impl TryFrom<OpenedRoleFields> for OpenedRoleView {
+    type Error = &'static str;
+
+    fn try_from(fields: OpenedRoleFields) -> Result<Self, Self::Error> {
+        Self::new(
+            fields.ordinal,
+            fields.path,
+            fields.slot,
+            fields.label,
+            fields.key,
+            fields.words,
+            fields.cause,
+        )
+    }
+}
+
+/// The kind of key an open referent waits under.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferentKey {
+    Name,
+    Description,
+}
+
+/// Why placement could not place a referring role under an individual, so
+/// composition kept it open.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacementFailure {
+    /// The words name an agent of the utterance the source context does not
+    /// declare, or the composer labels them as two different agents.
+    NoAgent,
+    /// Nothing stated identifies the role and it declares no identity.
+    NoIdentity,
+    /// The declared identity contradicts what the role states.
+    Contradicted,
+    /// A known or particular referent has neither an offered entity, a name
+    /// nor a description.
+    NoReferent,
+    /// A plural referent has a member that is no declared agent and no
+    /// offered entity, or has no member at all.
+    NoMembers,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -625,6 +945,11 @@ pub enum AdmissionReason {
     InvalidLink,
     InvalidTimeAnchor,
     InvalidQuantityReference,
+    /// Two entity-valued roles of the fact bind the same entity from the same
+    /// cited words: the fact relates a mention to itself, is never stored and
+    /// counts with the facts refused. Distinct mentions of one entity are a
+    /// reflexive fact and are kept.
+    SelfRelation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -820,9 +1145,11 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::TimeYearFromReference
                 | AdmissionDiagnosticKind::UngroundedValue
                 | AdmissionDiagnosticKind::ReplacedValueDenied
-                | AdmissionDiagnosticKind::UnresolvedReference
+                | AdmissionDiagnosticKind::AgentDesignationIgnored
                 | AdmissionDiagnosticKind::TimeInvalidRecurrence
                 | AdmissionDiagnosticKind::TimeRecurringPoint
+                | AdmissionDiagnosticKind::SameAsMalformed
+                | AdmissionDiagnosticKind::SameAsNoEntity
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -894,11 +1221,11 @@ pub enum AdmissionDiagnosticKind {
     /// A value the memory replaces or rules out is kept as a denied claim and
     /// never contests the value that holds; the path names the fact's polarity.
     ReplacedValueDenied,
-    /// A role that refers to an agent of the utterance (the speaker, the
-    /// addressee, the reader, the speaker's group or the narrator) names no one
-    /// the source context declares; the fact keeps its other fillers, omits
-    /// this one, and no entity is created for it.
-    UnresolvedReference,
+    /// A role labelled as a reference to an agent of the utterance (the
+    /// speaker, the addressee, the reader, the speaker's group or the
+    /// narrator) also carried a name or a description; the label decides who
+    /// the role is, the extra field is ignored and the fact is kept.
+    AgentDesignationIgnored,
     /// The proposed recurrence rule is not an RFC 5545 rule; the fact's time
     /// keeps its cited text and value without a rule.
     TimeInvalidRecurrence,
@@ -906,6 +1233,16 @@ pub enum AdmissionDiagnosticKind {
     /// dropped, since a repeating time is never one of its occurrences, and the
     /// time keeps its cited text and its rule.
     TimeRecurringPoint,
+    /// A role's claim that its words name another filler of its fact names
+    /// no single filler, or its words are not quoted or not name-sized; the
+    /// claim is dropped and the fact kept. The path names the role's
+    /// `same_as`.
+    SameAsMalformed,
+    /// A role's claim that its words name another filler of its fact names a
+    /// filler that bound no entity (a value, an amount, words kept open); the
+    /// claim is dropped and the fact kept. The path names the role's
+    /// `same_as`.
+    SameAsNoEntity,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -957,6 +1294,9 @@ pub enum ComposeReceiptView<Spans = ReceiptRows<u32>, Outcomes = ReceiptRows<Com
         used: Spans,
         unused: Spans,
         outcomes: Outcomes,
+        /// The referring roles decoded facts kept open, by ordinal and path:
+        /// at most 64 rows and their total, in every receipt form.
+        opened: ReceiptRows<OpenedRoleView>,
     },
 }
 

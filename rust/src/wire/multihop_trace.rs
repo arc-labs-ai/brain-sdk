@@ -325,7 +325,7 @@ pub struct RecallTraceDisposition {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub document_id: Option<WireUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,7 +480,7 @@ pub struct InspectOccurrence {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::wire::cbor::opt_byte_array16::serialize",
+        serialize_with = "crate::wire::opt_byte_array16::serialize",
         deserialize_with = "deserialize_occurrence_event_id"
     )]
     pub event_id: Option<WireUuid>,
@@ -686,7 +686,7 @@ pub struct InspectReaderParity {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        with = "crate::wire::opt_byte_array16"
     )]
     pub reader_generation_id: Option<WireUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

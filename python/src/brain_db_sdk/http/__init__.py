@@ -6,7 +6,18 @@ gateway). The native wire client is :class:`brain_db_sdk.BrainClient`.
 
 from __future__ import annotations
 
-from brain_db_sdk._assertion_receipt import AdmissionDiagnosticKind, ComposeReason
+from brain_db_sdk._assertion_receipt import (
+    AdmissionDiagnosticKind,
+    ComposeReason,
+    DesignationFailure,
+    LinkFailure,
+    LinkRefusalDetail,
+    OpenedRoleView,
+    PlacementFailure,
+    ReferentKey,
+    RefusalDetail,
+    RoleRefusalDetail,
+)
 from brain_db_sdk.wire.types import RecallTimeWindow
 
 from .client import DEFAULT_BASE_URL, BrainHttpClient
@@ -38,6 +49,7 @@ from .names import (
     DeclaredAgent,
     DropReason,
     EdgeEndKind,
+    EdgeEventKind,
     EdgeKind,
     EdgeOrigin,
     EmptyReason,
@@ -151,6 +163,7 @@ from .types import (
     DetectStageCompleted,
     DroppedAssertion,
     DropSchemaResult,
+    EdgeEvent,
     EncodeResult,
     EncodeTrace,
     EncodeTraceArtifacts,
@@ -492,6 +505,14 @@ __all__ = [
     "WhichQuestion",
     "AdmissionDiagnostic",
     "AdmissionDiagnosticKind",
+    "DesignationFailure",
+    "LinkFailure",
+    "LinkRefusalDetail",
+    "OpenedRoleView",
+    "PlacementFailure",
+    "ReferentKey",
+    "RefusalDetail",
+    "RoleRefusalDetail",
     "AnchorOffset",
     "AssertionCitation",
     "AssertionEntity",
@@ -615,6 +636,8 @@ __all__ = [
     "DropReason",
     "DropSchemaResult",
     "EdgeEndKind",
+    "EdgeEvent",
+    "EdgeEventKind",
     "EdgeKind",
     "EdgeOrigin",
     "EmptyReason",

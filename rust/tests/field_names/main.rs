@@ -59,9 +59,13 @@ fn checked_read_attribute(name: &str, line: usize) -> bool {
                 || item.starts_with("pub struct ClientRequestId(")
         }
         ("bound", Some(item)) => item.starts_with("pub struct ReceiptRows<"),
+        // A RECALL space read carries disk IVF work exactly when its strategy
+        // is the disk IVF read, checked both ways; resp_recall_trace_space_reads
+        // pins the bytes.
         ("remote", Some(item)) => {
             item.starts_with("struct EncodeGraphEdgeFields ")
                 || item.starts_with("struct GraphEdgeFields ")
+                || item.starts_with("pub struct RecallTraceSpaceRead ")
         }
         ("transparent", Some(item)) => item.starts_with("struct BoundedRows<"),
         // Lifecycle requests refuse a memory ID outside the 128-bit range on

@@ -57,8 +57,12 @@ from brain_db_sdk._assertion_receipt import (
     ComposeReason,
     ComposeRefusal,
     FactFieldPath,
+    OpenedRoleView,
+    ReferenceLabelView,
+    StructuralSlot,
+    decode_compose_refusal,
     decode_diagnostic_path,
-    decode_fact_field_path,
+    decode_opened_role,
 )
 
 from .cbor import (
@@ -101,6 +105,9 @@ class EdgeKind:
     PART_OF = 7
     # The source states a newer value of a fact the target stated.
     SUPERSEDES = 8
+    # The target is the next memory of the source's thread: the same subject's
+    # events, the same fact, or the same relation between the same two entities.
+    CONTINUED_BY = 9
 
 
 class ForgetMode(IntEnum):
@@ -395,7 +402,7 @@ def _wire_float(value: object, name: str) -> float:
     """A CBOR float, or the ``F32``/``F64`` marker ``to_map`` emits; an integer is refused."""
     if type(value) is not float and not isinstance(value, (F32, F64)):
         raise ValueError(f"{name} must be a float")
-    return value
+    return float(value)
 
 
 def _wire_list(
@@ -2645,25 +2652,6 @@ def _decode_assertion_value(value: object) -> AssertionValue:
     raise ValueError("unknown assertion value")
 
 
-StructuralSlot = Literal[
-    "subject",
-    "object",
-    "recipient",
-    "participant",
-    "content",
-    "origin",
-    "destination",
-    "qualifiers",
-    "about",
-    "location",
-    "time",
-    "reason",
-    "manner",
-    "condition",
-    "quantity",
-]
-
-
 class _SpanCitation(TypedDict):
     span: Span
 
@@ -2698,17 +2686,6 @@ def _decode_assertion_question(value: object) -> AssertionQuestion:
     raise ValueError("unknown assertion question")
 
 
-# What kind of words refer to a filler.
-ReferenceLabelView = Literal[
-    "speaker",
-    "addressee",
-    "reader",
-    "speaker_group",
-    "narrator",
-    "named",
-    "pro_form",
-    "described",
-]
 # The source-context agent a deictic reference denotes.
 DeclaredAgentView = Literal[
     "creator", "segment_creator", "audience", "audience_group", "organization", "source"
@@ -3096,14 +3073,7 @@ def _decode_compose_row(raw: object) -> ComposeReceiptRowView:
         tag, entry = _event_tagged(m["outcome"])
         if tag != "rejected":
             raise ValueError("unknown compose outcome")
-        refusal = _as_map(entry)
-        _closed_map(refusal, "reason", "path")
-        outcome = _ComposeRejected(
-            rejected=ComposeRefusal(
-                reason=_event_variant(refusal["reason"], get_args(ComposeReason)),
-                path=decode_fact_field_path(refusal["path"]),
-            )
-        )
+        outcome = _ComposeRejected(rejected=decode_compose_refusal(_as_map(entry)))
     return ComposeReceiptRowView(ordinal=_wire_uint(m["ordinal"], "ordinal", 32), outcome=outcome)
 
 
@@ -3115,10 +3085,17 @@ class _ComposeOutcomes(_ReceiptCounts):
     rows: list[ComposeReceiptRowView]
 
 
+class _OpenedRoles(_ReceiptCounts):
+    rows: list[OpenedRoleView]
+
+
 class _ComposeCompleted(TypedDict):
+    """``opened``: the referring roles decoded facts kept open."""
+
     used: _FindingIds
     unused: _FindingIds
     outcomes: _ComposeOutcomes
+    opened: _OpenedRoles
 
 
 class _ComposeCompletedStage(TypedDict):
@@ -3149,7 +3126,11 @@ PlainAdmissionReason = Literal[
     "invalid_link",
     "invalid_time_anchor",
     "invalid_quantity_reference",
+    "self_relation",
 ]
+"""Why admission dropped a decoded fact. ``self_relation`` refuses a fact whose
+two entity-valued roles bind the same entity from the same cited words; it
+counts with the facts refused."""
 AdmissionReason = PlainAdmissionReason | _AdmissionComposeRejected
 
 
@@ -3267,21 +3248,25 @@ def _decode_receipt_stage(
     failure_reasons: tuple[str, ...],
     *,
     page_decoder: Callable[[object, Callable[[object], object]], object] = _decode_receipt_rows,
+    receipt_rows: dict[str, Callable[[object], object]] | None = None,
     **row_decoders: Callable[[object], object],
 ) -> object:
+    """Decode one stage; ``receipt_rows`` names collections that are bounded
+    receipt rows whatever ``page_decoder`` reads the others with."""
     if value == "not_run":
         return value
     tag, payload = _event_tagged(value)
     if tag == "failed":
         return {"failed": _event_variant(payload, failure_reasons)}
     if tag == "completed":
+        fixed = receipt_rows or {}
         m = _as_map(payload)
-        _closed_map(m, *row_decoders)
-        return {
-            "completed": {
-                name: page_decoder(m[name], decode) for name, decode in row_decoders.items()
-            }
-        }
+        _closed_map(m, *row_decoders, *fixed)
+        completed = {name: page_decoder(m[name], decode) for name, decode in row_decoders.items()}
+        completed.update(
+            {name: _decode_receipt_rows(m[name], decode) for name, decode in fixed.items()}
+        )
+        return {"completed": completed}
     raise ValueError("unknown derivation stage variant")
 
 
@@ -3341,6 +3326,7 @@ class DerivationReceiptView:
                 _decode_receipt_stage(
                     m["compose"],
                     _COMPOSE_STAGE_FAILURES,
+                    receipt_rows={"opened": decode_opened_role},
                     used=_decode_finding_id,
                     unused=_decode_finding_id,
                     outcomes=_decode_compose_row,
@@ -3454,7 +3440,7 @@ def _inspect_stage_map(stage: object, **row_encoders: Callable[..., object]) -> 
     if isinstance(stage, dict) and "completed" in stage:
         return {
             "completed": {
-                name: page.to_map(row_encoders.get(name))
+                name: page.to_map(row_encoders.get(name)) if isinstance(page, InspectPage) else page
                 for name, page in stage["completed"].items()
             }
         }
@@ -3470,9 +3456,12 @@ class _InspectDetectStage(TypedDict):
 
 
 class _InspectComposeCompleted(TypedDict):
+    """``opened`` is bounded receipt rows, not an inspect page."""
+
     used: InspectPage[int]
     unused: InspectPage[int]
     outcomes: InspectPage[ComposeReceiptRowView]
+    opened: _OpenedRoles
 
 
 class _InspectComposeStage(TypedDict):
@@ -3530,6 +3519,7 @@ class InspectReceiptView:
                     m["compose"],
                     _COMPOSE_STAGE_FAILURES,
                     page_decoder=_decode_inspect_page,
+                    receipt_rows={"opened": decode_opened_role},
                     used=_decode_finding_id,
                     unused=_decode_finding_id,
                     outcomes=_decode_compose_row,
@@ -9114,13 +9104,15 @@ class GraphEdgeKindWire:
     REFERENCES = 10
     PART_OF = 11
     SUPERSEDES = 12
+    # The target is the next memory of the source's thread; label ``continued_by``.
+    CONTINUED_BY = 13
 
 
 @dataclass
 class GraphEdge:
     """One graph edge in a GRAPH_FETCH export. ``from_id`` / ``to_id`` are
     16-byte byte-string ids; ``kind`` is the edge kind (0 = Relation, 1 = Fact,
-    2 = HasStatement, 3 = Mentions, 4..=12 the memory↔memory kinds). ``label``
+    2 = HasStatement, 3 = Mentions, 4..=13 the memory↔memory kinds). ``label``
     is the readable predicate, open label or relation type, empty for
     ``Mentions``. Relation edges carry their identity and all three
     qualifiers; ``Fact`` and ``HasStatement`` edges carry their statement."""
@@ -15654,6 +15646,21 @@ class SpaceStatusResponse:
     # until it commits.
     consolidation_pending: int
     failed_writes: int
+    # Open entities waiting under the identity keys their referring roles
+    # carried; each resolves whenever identity arrives for one of its keys.
+    # Neither verdict waits for them.
+    open_references: int
+    # Open references with a review proposal pending against the confirmed
+    # entities holding their key. Neither verdict waits for them.
+    ambiguous_references: int
+    # Referring roles the space's current publications keep as their words
+    # because they carry no key any identity could resolve. They never become
+    # entities and close only when the memory publishes again without them or
+    # is forgotten. Neither verdict waits for them.
+    unkeyed_references: int
+    # Facts refused when they were composed, such as a malformed extraction.
+    # They are not failed writes.
+    refused_facts: int
     first_failure: Optional[SpaceStatusFailure] = None
     latest_failure: Optional[SpaceStatusFailure] = None
     schema_rederivation: SchemaRederivationStatus = field(kw_only=True)
@@ -19674,7 +19681,10 @@ class InspectIndex:
             ),
             state=MemoryPipeline.from_map(m["state"]),
             at=_wire_optional(m.get("at"), "at", _wire_uint, 64),
-            holds=_wire_optional(m.get("holds"), "holds", _wire_tagged, (), _INSPECT_INDEX_HOLDS),
+            holds=cast(
+                "dict[str, dict[str, int]] | None",
+                _wire_optional(m.get("holds"), "holds", _wire_tagged, (), _INSPECT_INDEX_HOLDS),
+            ),
         )
 
 

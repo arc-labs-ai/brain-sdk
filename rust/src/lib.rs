@@ -25,9 +25,11 @@
 
 mod assertion_values;
 pub mod client;
+mod confidential_transport;
 pub mod error;
 mod event_interval;
 pub mod http;
+mod http_config;
 pub mod mux;
 pub mod pool;
 pub mod retry;

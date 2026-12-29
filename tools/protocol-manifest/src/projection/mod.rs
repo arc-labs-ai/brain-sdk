@@ -1,4 +1,5 @@
 mod attributes;
+mod codec_functions;
 mod conversions;
 mod enums;
 mod manual_strings;
@@ -7,6 +8,7 @@ mod structs;
 mod types;
 
 use self::attributes::SerdeAttributes;
+use self::codec_functions::CodecFunctions;
 use serde_json::{json, Map, Value};
 use syn::{Item, Visibility};
 
@@ -88,6 +90,7 @@ pub fn project_file(
     collect_items(&file.items, &mut items);
 
     let structs = conversions::index_structs(&items);
+    let codecs = CodecFunctions::index(&items);
 
     let mut result = FileProjection::default();
     let mut helpers = attributes::SerdeProjection::new(&serde);
@@ -102,17 +105,18 @@ pub fn project_file(
                             && (helpers.metadata(&item.attrs).contains_key("remote")
                                 || item.ident.to_string().ends_with("View"))) =>
             {
-                if selected.is_empty() || !manual_strings::project(item, &items, &mut result) {
-                    structs::project_struct(item, &structs, &serde, &mut result);
+                if !manual_strings::project(item, &items, !selected.is_empty(), &mut result) {
+                    structs::project_struct(item, &structs, &codecs, &serde, &mut result);
                 }
             }
             Item::Enum(item)
                 if requested(&item.ident)
                     && (is_public(&item.vis)
                         || wire_helpers
-                            && helpers.metadata(&item.attrs).contains_key("remote")) =>
+                            && (helpers.metadata(&item.attrs).contains_key("remote")
+                                || item.ident.to_string().ends_with("View"))) =>
             {
-                enums::project_enum(item, wire_helpers, &structs, &serde, &mut result)?
+                enums::project_enum(item, wire_helpers, &structs, &codecs, &serde, &mut result)?
             }
             Item::Mod(module) if wire_helpers && module.ident == "assertion_id" => {
                 if let Some(fields) = module.content.as_ref().and_then(|(_, items)| {
@@ -122,7 +126,7 @@ pub fn project_file(
                     })
                 }) {
                     let mut codec = FileProjection::default();
-                    structs::project_struct(fields, &structs, &serde, &mut codec);
+                    structs::project_struct(fields, &structs, &codecs, &serde, &mut codec);
                     if let Some(shape) = codec.structs.remove("Fields") {
                         result.record_struct("AssertionId".to_owned(), shape);
                     }

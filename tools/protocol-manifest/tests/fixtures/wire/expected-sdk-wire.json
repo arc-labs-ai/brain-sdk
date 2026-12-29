@@ -616,6 +616,10 @@
     {
      "discriminant": 8,
      "name": "Supersedes"
+    },
+    {
+     "discriminant": 9,
+     "name": "ContinuedBy"
     }
    ]
   },
@@ -1844,6 +1848,10 @@
     {
      "discriminant": 12,
      "name": "Supersedes"
+    },
+    {
+     "discriminant": 13,
+     "name": "ContinuedBy"
     }
    ]
   },
@@ -16875,6 +16883,26 @@
     },
     {
      "name": "failed_writes",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "open_references",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "ambiguous_references",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "unkeyed_references",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "refused_facts",
      "serde": {},
      "type": "u64"
     },

@@ -751,6 +751,10 @@ describe("scoped Memories HTTP reads", () => {
     temporal_edges_pending: 8,
     consolidation_pending: 12,
     failed_writes: 1,
+    open_references: 13,
+    ambiguous_references: 14,
+    unkeyed_references: 16,
+    refused_facts: 15,
     processing_lag: 10,
     processing_lag_budget: 1_000_000,
     first_failure: {
@@ -803,6 +807,10 @@ describe("scoped Memories HTTP reads", () => {
       temporalEdgesPending: 8,
       consolidationPending: 12,
       failedWrites: 1,
+      openReferences: 13,
+      ambiguousReferences: 14,
+      unkeyedReferences: 16,
+      refusedFacts: 15,
       embeddingPending: 9,
       processingLag: 10,
       processingLagBudget: 1_000_000,
@@ -841,6 +849,10 @@ describe("scoped Memories HTTP reads", () => {
     ["temporal_edges_pending", "temporalEdgesPending"],
     ["consolidation_pending", "consolidationPending"],
     ["failed_writes", "failedWrites"],
+    ["open_references", "openReferences"],
+    ["ambiguous_references", "ambiguousReferences"],
+    ["unkeyed_references", "unkeyedReferences"],
+    ["refused_facts", "refusedFacts"],
     ["embedding_pending", "embeddingPending"],
     ["processing_lag", "processingLag"],
     ["processing_lag_budget", "processingLagBudget"],
@@ -851,6 +863,70 @@ describe("scoped Memories HTTP reads", () => {
       status: 0,
       code: "protocol",
       message: `invalid count field: ${field}`,
+    });
+  });
+
+  it.each([
+    ["open_references", "openReferences"],
+    ["ambiguous_references", "ambiguousReferences"],
+    ["unkeyed_references", "unkeyedReferences"],
+    ["refused_facts", "refusedFacts"],
+  ])("refuses a space status without the resolution count %s", async (wireField, field) => {
+    const { [wireField as keyof typeof spaceStatus]: _omitted, ...missing } = spaceStatus;
+    const { client } = mockReads(Response.json(missing));
+
+    await expect(client.spaceStatus("memory-notes")).rejects.toMatchObject({
+      status: 0,
+      code: "protocol",
+      message: `invalid count field: ${field}`,
+    });
+  });
+
+  describe.each([
+    ["open_references", "openReferences"],
+    ["ambiguous_references", "ambiguousReferences"],
+    ["unkeyed_references", "unkeyedReferences"],
+    ["refused_facts", "refusedFacts"],
+  ])("the resolution count %s", (wireField, field) => {
+    it.each([
+      ["negative", -1],
+      ["fractional", 1.5],
+      ["null", null],
+      ["past 2^53 - 1", 2 ** 53],
+    ])("is refused when %s", async (_label, value) => {
+      const { client } = mockReads(Response.json({ ...spaceStatus, [wireField]: value }));
+
+      await expect(client.spaceStatus("memory-notes")).rejects.toMatchObject({
+        status: 0,
+        code: "protocol",
+        message: `invalid count field: ${field}`,
+      });
+    });
+
+    it("decodes 2^53 - 1", async () => {
+      const max = Number.MAX_SAFE_INTEGER;
+      const { client } = mockReads(Response.json({ ...spaceStatus, [wireField]: max }));
+
+      await expect(client.spaceStatus("memory-notes")).resolves.toMatchObject({ [field]: max });
+    });
+  });
+
+  it("reports open, ambiguous and unkeyed references and refused facts without holding a quiescent space", async () => {
+    const quiet = {
+      ...spaceStatus,
+      settled_through_lsn: spaceStatus.accepted_write_lsn,
+      settled: true,
+      quiescent: true,
+    };
+    const { client } = mockReads(Response.json(quiet));
+
+    await expect(client.spaceStatus("memory-notes")).resolves.toMatchObject({
+      settled: true,
+      quiescent: true,
+      openReferences: 13,
+      ambiguousReferences: 14,
+      unkeyedReferences: 16,
+      refusedFacts: 15,
     });
   });
 
