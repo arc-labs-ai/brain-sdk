@@ -1,11 +1,6 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the Brain Edge working tree: src, tools/http_manifest.py and
-tools/http_borrowed_wire.json carry uncommitted changes on top of the
-revision below, so no committed revision reproduces these bytes yet. Refresh
-from the commit that records those changes.
-
-commit: 8899d818465aa9f0f96d6f649713c2b3a54a1676+uncommitted
+commit: c04d84d383277bf2291b8a10cf0c3ace089a15cb
 date: 2026-12-29
 http-routes.json sha256: 4dbead4282194a76e76ed595bc09768d1125031fb627b29a36c4d56e8eeffc9b
 tools/http_manifest.py sha256: 9e90c7b0e2d5657ccac8499c43c0071eb9c11b036c9d4d0cd86d0b74548c0c32
