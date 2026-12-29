@@ -202,6 +202,29 @@ fn install_rustls_provider() {
     });
 }
 
+/// Adds every `CERTIFICATE` block in `pem` to `roots` and returns how many
+/// were added. Blocks of any other PEM type are skipped. Refuses malformed
+/// PEM, a certificate the trust store cannot parse, and PEM holding no
+/// certificate at all; on refusal the caller must not use `roots`.
+fn add_additional_roots(roots: &mut RootCertStore, pem: &str) -> Result<usize> {
+    let mut added = 0;
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+        let cert = cert.map_err(|e| {
+            BrainError::Protocol(format!("invalid additional TLS root certificate: {e}"))
+        })?;
+        roots.add(cert).map_err(|e| {
+            BrainError::Protocol(format!("invalid additional TLS root certificate: {e}"))
+        })?;
+        added += 1;
+    }
+    if added == 0 {
+        return Err(BrainError::Protocol(
+            "additional TLS root PEM contained no certificates".to_string(),
+        ));
+    }
+    Ok(added)
+}
+
 async fn connect_tls(
     stream: TcpStream,
     tls: &TlsConfig,
@@ -216,21 +239,7 @@ async fn connect_tls(
             .map_err(|e| BrainError::Protocol(format!("invalid system trust certificate: {e}")))?;
     }
     if let Some(pem) = &tls.additional_root_pem {
-        let mut added = 0;
-        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-            let cert = cert.map_err(|e| {
-                BrainError::Protocol(format!("invalid additional TLS root certificate: {e}"))
-            })?;
-            roots.add(cert).map_err(|e| {
-                BrainError::Protocol(format!("invalid additional TLS root certificate: {e}"))
-            })?;
-            added += 1;
-        }
-        if added == 0 {
-            return Err(BrainError::Protocol(
-                "additional TLS root PEM contained no certificates".to_string(),
-            ));
-        }
+        add_additional_roots(&mut roots, pem)?;
     }
     let mut config = RustlsClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_root_certificates(roots)
@@ -2854,6 +2863,100 @@ mod credential_redaction_tests {
         let shown = format!("{:?}", Auth::Mtls(claim));
         assert!(!shown.contains(&leaked), "{shown}");
         assert!(shown.contains("svc/ingest"), "{shown}");
+    }
+}
+
+#[cfg(test)]
+mod additional_root_pem_tests {
+    use super::add_additional_roots;
+    use crate::BrainError;
+    use rustls::RootCertStore;
+
+    const ROOT_A: &str = include_str!("../tests/fixtures/tls_roots/root_a.pem");
+    const ROOT_B: &str = include_str!("../tests/fixtures/tls_roots/root_b.pem");
+    const PUBLIC_KEY: &str = include_str!("../tests/fixtures/tls_roots/root_a_public_key.pem");
+
+    fn refusal(pem: &str) -> String {
+        let mut roots = RootCertStore::empty();
+        match add_additional_roots(&mut roots, pem) {
+            Err(BrainError::Protocol(message)) => message,
+            other => panic!("expected a protocol refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_single_certificate_becomes_one_trusted_root() {
+        let mut roots = RootCertStore::empty();
+        assert_eq!(add_additional_roots(&mut roots, ROOT_A).unwrap(), 1);
+        assert_eq!(roots.len(), 1);
+    }
+
+    #[test]
+    fn every_certificate_in_a_bundle_becomes_a_trusted_root() {
+        let mut roots = RootCertStore::empty();
+        let bundle = format!("{ROOT_A}{ROOT_B}");
+        assert_eq!(add_additional_roots(&mut roots, &bundle).unwrap(), 2);
+        assert_eq!(roots.len(), 2);
+    }
+
+    #[test]
+    fn a_non_certificate_block_in_a_bundle_is_skipped() {
+        let mut roots = RootCertStore::empty();
+        let bundle = format!("{PUBLIC_KEY}{ROOT_A}{PUBLIC_KEY}");
+        assert_eq!(add_additional_roots(&mut roots, &bundle).unwrap(), 1);
+        assert_eq!(roots.len(), 1);
+    }
+
+    #[test]
+    fn pem_without_any_certificate_is_refused() {
+        for pem in ["", "\n", "not pem at all\n", PUBLIC_KEY] {
+            let message = refusal(pem);
+            assert!(
+                message.contains("contained no certificates"),
+                "{pem:?}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_certificate_block_without_its_end_marker_is_refused() {
+        let truncated = &ROOT_A[..ROOT_A.find("-----END").unwrap()];
+        let message = refusal(truncated);
+        assert!(
+            message.starts_with("invalid additional TLS root certificate"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_certificate_block_with_invalid_base64_is_refused() {
+        let corrupt = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        let message = refusal(corrupt);
+        assert!(
+            message.starts_with("invalid additional TLS root certificate"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_certificate_block_holding_no_certificate_is_refused() {
+        let not_a_certificate = PUBLIC_KEY.replace("PUBLIC KEY", "CERTIFICATE");
+        let message = refusal(&not_a_certificate);
+        assert!(
+            message.starts_with("invalid additional TLS root certificate"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_bad_certificate_after_a_good_one_refuses_the_bundle() {
+        let mut roots = RootCertStore::empty();
+        let truncated = &ROOT_B[..ROOT_B.find("-----END").unwrap()];
+        let bundle = format!("{ROOT_A}{truncated}");
+        assert!(matches!(
+            add_additional_roots(&mut roots, &bundle),
+            Err(BrainError::Protocol(_))
+        ));
     }
 }
 
