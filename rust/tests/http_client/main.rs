@@ -4669,8 +4669,7 @@ fn a_fact_refused_as_a_self_relation_reads_as_a_dropped_admission() {
         json!(null),
     ] {
         assert!(
-            serde_json::from_value::<AdmissionDisposition>(json!({"dropped": unknown.clone()}))
-                .is_err(),
+            serde_json::from_value::<AdmissionDisposition>(json!({"dropped": unknown})).is_err(),
             "{unknown}"
         );
     }
