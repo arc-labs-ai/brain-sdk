@@ -29,6 +29,49 @@ Pending release. The version is not settled yet — see
 * a caller that matched any of the thirteen removed codes should match `ErrorCodeWire::InvalidArgument` instead; the server reports those conditions under it
 * a match over `ErrorCategoryWire` needs arms for `OperatorIntervention` and `Unknown`; treat both as not retryable, which is already what `BrainError::is_retryable` does
 
+## [0.4.6](https://github.com/arc-labs-ai/brain-sdk/compare/v0.4.5...v0.4.6) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **http:** sync the HTTP clients with brain-edge's one JSON contract
+
+### Fixes
+
+* **deps:** bump url to 2.5.9 for RUSTSEC-2026-0592 ([5419797](https://github.com/arc-labs-ai/brain-sdk/commit/541979706ebedc7ff292bc0e6ca814dcb3a5a86c))
+* **http:** key-carrying Python HTTP requests never follow a redirect ([571daa6](https://github.com/arc-labs-ai/brain-sdk/commit/571daa65f80cd9a21330bd502e76b1bd8cb70023))
+* **http:** never send the Brain key to another origin on a redirect ([2c82ba3](https://github.com/arc-labs-ai/brain-sdk/commit/2c82ba33772769f7f87c2722dbc5282d8e47ec83))
+* **http:** one relation row shape across the SDKs ([101985d](https://github.com/arc-labs-ai/brain-sdk/commit/101985da4be30625ee8e4df860be86afc5604e44))
+* **permissions:** mirror the engine's twelve capability bits ([9aa9be8](https://github.com/arc-labs-ai/brain-sdk/commit/9aa9be85ba72261c4e4da237b14180d975781f1f))
+* **rust:** clear cargo audit, clippy redundant clone, TLS root PEM tests ([561bc55](https://github.com/arc-labs-ai/brain-sdk/commit/561bc5539ccad7caa317a5cf974ed650217fb4c1))
+* **security:** redact URL credentials fully and refuse provider keys over plaintext ([268d39f](https://github.com/arc-labs-ai/brain-sdk/commit/268d39f4b829d62ae2a840ab6c145a526f771827))
+* **typescript:** require Node 20, not 24, and test 20, 22 and 24 in CI ([76eed8f](https://github.com/arc-labs-ai/brain-sdk/commit/76eed8ff2ad3e41fbf0bf071ce98aed4859d83c6))
+* **url:** keep the credential out of URL parse errors ([560f279](https://github.com/arc-labs-ai/brain-sdk/commit/560f27985e7cfaab8034fbae18b35380db1e1cf3))
+* **verbs:** a delegated act_as names the verb's own permission bit ([93a889d](https://github.com/arc-labs-ai/brain-sdk/commit/93a889d4551b1e0e1089bf4c176131a2ada156b7))
+
+
+### Features
+
+* exchanges, write-time organization, occurrence model, speaker, contract sync ([eb217a6](https://github.com/arc-labs-ai/brain-sdk/commit/eb217a6f3b98bad798fa2e1fb05952f11df0fb72))
+* **http:** per-call abort signal on every TypeScript HTTP request ([b49a68e](https://github.com/arc-labs-ai/brain-sdk/commit/b49a68efe41bee4b2e5f8ecb3f4992f28f45fdb3))
+* **http:** sync the HTTP clients with brain-edge fb469ee ([a9c7271](https://github.com/arc-labs-ai/brain-sdk/commit/a9c7271a884f3d44611ce7a61daea748393539ec))
+* **http:** sync the HTTP clients with brain-edge's one JSON contract ([2719c27](https://github.com/arc-labs-ai/brain-sdk/commit/2719c2706934f4e9a90fe900c2707883669790d4))
+* memory reads and lifecycle in the Rust, Python and TypeScript SDKs ([6dd0df3](https://github.com/arc-labs-ai/brain-sdk/commit/6dd0df3ca5a68592cf470835e0d838bc14925486))
+* **python:** an operator client reaches the admin operations the engine serves ([39603c2](https://github.com/arc-labs-ai/brain-sdk/commit/39603c2a9d35000603596d9459b908dcb099b157))
+* **recall:** matched_statements and the statement retriever in the TypeScript and Python SDKs ([c095692](https://github.com/arc-labs-ai/brain-sdk/commit/c0956923b11b0eeb5b716f2df15ec6b280057809))
+* **rust:** an operator client reaches the admin operations the engine serves ([24ba8f2](https://github.com/arc-labs-ai/brain-sdk/commit/24ba8f2f7f9b1b419743d6b9802672de6d50f604))
+* **rust:** mirror endpoint captions and short_form on the wire types ([5e66cae](https://github.com/arc-labs-ai/brain-sdk/commit/5e66cae7b979df0b53daa8e1b8ddb9e8ccacf944))
+* **sdk:** act for a named subject, the embed-credential plane, and the full recall trace ([7e64100](https://github.com/arc-labs-ai/brain-sdk/commit/7e6410042f138fd510a66833e7180dec4f74d438))
+* **sdk:** six operations, the recall answer shape, and a re-vendored contract ([a8574c5](https://github.com/arc-labs-ai/brain-sdk/commit/a8574c55371e615609026d56577ac70085cf6e7b))
+* **sdk:** the recall trace carries what each space's read did ([2e06333](https://github.com/arc-labs-ai/brain-sdk/commit/2e0633397261f8c3d12008baaba29f60bba8c6d2))
+* **typescript:** an operator client reaches the admin operations the engine serves ([04ab1d4](https://github.com/arc-labs-ai/brain-sdk/commit/04ab1d48c6e18940da99e45c6f5044a531d82e59))
+* **url:** parse the connection URL in all three SDKs against one corpus ([8cd5917](https://github.com/arc-labs-ai/brain-sdk/commit/8cd59179b32e22d14caf4bbc686e5f547904fe74))
+
+
+### Chores
+
+* release 0.4.6 ([02e6a3b](https://github.com/arc-labs-ai/brain-sdk/commit/02e6a3b840bfddc57b3972006f5581dd3c24742a))
+
 ## [0.4.5](https://github.com/arc-labs-ai/brain-sdk/compare/v0.4.4...v0.4.5) (2026-11-20)
 
 
