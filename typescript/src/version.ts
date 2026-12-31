@@ -10,4 +10,4 @@
  * This module imports nothing, so the HTTP tier can name the version in
  * `X-Brain-Client` and stay loadable without `node:`.
  */
-export const SDK_VERSION = "0.4.5"; // x-release-please-version
+export const SDK_VERSION = "0.4.6"; // x-release-please-version
