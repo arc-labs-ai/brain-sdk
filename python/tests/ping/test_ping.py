@@ -55,7 +55,6 @@ def _serve_ping(sock: socket.socket, seen: list[int]) -> None:
         encode_payload(
             WelcomePayload(
                 server_id="mock-brain",
-                chosen_version=1,
                 connection_id=b"\xab" * 16,
                 capabilities=hello.capabilities,
                 server_features=ServerFeatures(

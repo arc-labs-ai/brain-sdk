@@ -1,4 +1,4 @@
-"""Wire-protocol layer: the 32-byte BRN0 frame codec (L1), the CBOR
+"""Wire-protocol layer: the 31-byte BRNF frame codec (L1), the CBOR
 payload codec + trailing raw-vector section (L2), the opcode table, and
 the typed request/response payloads the bytes decode to.
 
@@ -20,11 +20,9 @@ from .frame import (
     MAX_PAYLOAD_BYTES,
     OPCODE_NS_SUBSTRATE,
     OPCODE_NS_TYPED_GRAPH,
-    WIRE_VERSION,
     BadHeaderCrc,
     BadMagic,
     BadPayloadCrc,
-    BadVersion,
     Frame,
     FrameError,
     OversizePayload,
@@ -45,11 +43,9 @@ __all__ = [
     "MAX_PAYLOAD_BYTES",
     "OPCODE_NS_SUBSTRATE",
     "OPCODE_NS_TYPED_GRAPH",
-    "WIRE_VERSION",
     "BadHeaderCrc",
     "BadMagic",
     "BadPayloadCrc",
-    "BadVersion",
     "Frame",
     "FrameError",
     "Opcode",

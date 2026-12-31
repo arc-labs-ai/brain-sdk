@@ -15,12 +15,11 @@ from __future__ import annotations
 
 import socket
 import threading
-import uuid
 
 import cbor2
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
@@ -29,6 +28,7 @@ from brain_db_sdk.wire.types import (
     AuthPayload,
     EncodeResponse,
     EncodeVectorDirectRequest,
+    EntityCaptionWire,
     EvidenceRef,
     HelloPayload,
     MemoryKind,
@@ -38,8 +38,11 @@ from brain_db_sdk.wire.types import (
     QueryTraceRequest,
     QueryTraceResponse,
     RelationCreateRequest,
+    RelationEvidence,
     RelationGetRequest,
     RelationGetResponse,
+    RelationIdentity,
+    RelationSource,
     RelationSupersedeRequest,
     RelationSupersedeResponse,
     RelationTombstoneRequest,
@@ -51,8 +54,10 @@ from brain_db_sdk.wire.types import (
     RetrieverSelection,
     ServerFeatures,
     SpacePermissions,
+    TraversalNodeWire,
     TraversalPathWire,
     TraversalStepWire,
+    ValidityFilterAsOf,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -66,19 +71,23 @@ NEW_RELATION_ID = b"\x55" * 16
 SERVER_AGENT_ID = b"\x22" * 16
 
 
-def _rid() -> bytes:
-    return uuid.uuid4().bytes
-
-
 def _relation_view() -> RelationView:
     return RelationView(
-        relation_id=RELATION_ID,
+        identity=RelationIdentity(
+            RELATION_ID,
+            "collaborated_with",
+            symmetric=True,
+            evidence=RelationEvidence(1, [RelationSource((1 << 127) | 0x44)]),
+        ),
         chain_root=RELATION_ID,
-        relation_type="collaborated_with",
+        polarity="positive",
+        modality="actual",
+        recurrence="single",
         from_entity=ENTITY_ID,
         to_entity=b"\x66" * 16,
+        from_caption=EntityCaptionWire("Ada Lovelace", "person"),
+        to_caption=EntityCaptionWire(),
         properties_blob=[],
-        evidence=EvidenceRef.inline([]),
         extractor_id=0,
         extracted_at_unix_nanos=1,
         confidence=0.5,
@@ -89,7 +98,6 @@ def _relation_view() -> RelationView:
         supersedes=b"\x00" * 16,
         tombstoned=False,
         tombstoned_at_unix_nanos=0,
-        flags=1,
     )
 
 
@@ -105,7 +113,6 @@ def _relation_create() -> RelationCreateRequest:
         valid_from_unix_nanos=0,
         valid_to_unix_nanos=(1 << 64) - 1,
         session_id=0,
-        request_id=_rid(),
     )
 
 
@@ -131,7 +138,6 @@ def _query_request() -> QueryRequest:
         # it was sending integers where the server expects variant-name strings.
         retrievers=RetrieverSelection.explicit([Retriever.SEMANTIC, Retriever.GRAPH]),
         fusion_config=None,
-        request_id=_rid(),
     )
 
 
@@ -139,10 +145,20 @@ def _traversal_path() -> TraversalPathWire:
     return TraversalPathWire(
         steps=[
             TraversalStepWire(
-                relation_id=RELATION_ID,
+                identity=RelationIdentity(
+                    RELATION_ID,
+                    "collaborated_with",
+                    symmetric=False,
+                    evidence=RelationEvidence(2, [RelationSource((1 << 127) | 0x44)]),
+                ),
+                # Walk order: the step leaves the start entity against the
+                # edge stored from 0x66 to it.
                 from_=ENTITY_ID,
                 to=b"\x66" * 16,
-                relation_type="collaborated_with",
+                direction="reverse",
+                polarity="positive",
+                modality="actual",
+                recurrence="single",
                 depth=1,
             )
         ]
@@ -164,7 +180,6 @@ def test_relation_query_types_round_trip() -> None:
         kind=MemoryKind.SEMANTIC,
         salience_hint=0.5,
         edges=[],
-        request_id=_rid(),
         txn_id=None,
         deduplicate=True,
         vector=[0.25, -0.5, 1.0],
@@ -175,25 +190,41 @@ def test_relation_query_types_round_trip() -> None:
     _round_trip(RelationGetRequest(RELATION_ID, True), RelationGetRequest)
     _round_trip(RelationGetResponse(_relation_view(), True), RelationGetResponse)
     _round_trip(
-        RelationSupersedeRequest(RELATION_ID, _relation_create(), _rid()),
+        RelationSupersedeRequest(RELATION_ID, _relation_create()),
         RelationSupersedeRequest,
     )
     _round_trip(RelationSupersedeResponse(NEW_RELATION_ID, 2), RelationSupersedeResponse)
     _round_trip(
-        RelationTombstoneRequest(RELATION_ID, 2, "merged duplicate", _rid()),
+        RelationTombstoneRequest(RELATION_ID, 2, "merged duplicate"),
         RelationTombstoneRequest,
     )
     _round_trip(RelationTombstoneResponse(999), RelationTombstoneResponse)
 
     # Relation traversal (streamed).
     _round_trip(
-        RelationTraverseRequest(ENTITY_ID, ["collaborated_with"], 2, 3, 100, 0, False, _rid()),
+        RelationTraverseRequest(
+            ENTITY_ID,
+            ["collaborated_with"],
+            ["collaborate"],
+            2,
+            3,
+            100,
+            ValidityFilterAsOf(7),
+            False,
+            True,
+        ),
         RelationTraverseRequest,
     )
     _round_trip(_traversal_path().steps[0], TraversalStepWire)
     _round_trip(_traversal_path(), TraversalPathWire)
     _round_trip(
-        RelationTraverseResponseFrame([_traversal_path()], 1, False, True),
+        RelationTraverseResponseFrame(
+            [_traversal_path()],
+            [TraversalNodeWire(ENTITY_ID, "Ada", "person"), TraversalNodeWire(b"\x66" * 16)],
+            1,
+            False,
+            True,
+        ),
         RelationTraverseResponseFrame,
     )
 
@@ -225,7 +256,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -271,7 +301,7 @@ def _serve(sock: socket.socket) -> None:
                 space_id=SERVER_AGENT_ID,
                 session_id=0,
                 kind=MemoryKind.SEMANTIC,
-                created_at_unix_nanos=1,
+                ingested_at=1,
                 edges_out_count=0,
                 embedding_model_fp=b"\xab" * 16,
                 pending_stages=[],
@@ -317,14 +347,14 @@ def _serve(sock: socket.socket) -> None:
         sock,
         Opcode.RELATION_TRAVERSE_RESP,
         f.stream_id,
-        encode_payload(RelationTraverseResponseFrame([_traversal_path()], 2, False, False)),
+        encode_payload(RelationTraverseResponseFrame([_traversal_path()], [], 2, False, False)),
         eos=False,
     )
     _write(
         sock,
         Opcode.RELATION_TRAVERSE_RESP,
         f.stream_id,
-        encode_payload(RelationTraverseResponseFrame([_traversal_path()], 2, False, True)),
+        encode_payload(RelationTraverseResponseFrame([_traversal_path()], [], 2, False, True)),
     )
 
     # QUERY_EXPLAIN (unary).
@@ -391,39 +421,49 @@ def test_relation_query_verbs() -> None:
                 kind=MemoryKind.SEMANTIC,
                 salience_hint=0.5,
                 edges=[],
-                request_id=_rid(),
                 txn_id=None,
                 deduplicate=True,
                 vector=[0.25, -0.5, 1.0],
             )
-        )
+        ).value
         assert encoded.memory_id == 7
 
-        got = client.get_relation(RelationGetRequest(RELATION_ID, True))
-        assert got.relation.relation_id == RELATION_ID
+        got = client.get_relation(RelationGetRequest(RELATION_ID, True)).value
+        assert isinstance(got.relation, RelationView)
+        assert got.relation.identity.relation_id == RELATION_ID
         assert not got.returned_via_supersession
 
         superseded = client.supersede_relation(
-            RelationSupersedeRequest(RELATION_ID, _relation_create(), _rid())
-        )
+            RelationSupersedeRequest(RELATION_ID, _relation_create())
+        ).value
         assert superseded.new_relation_id == NEW_RELATION_ID
         assert superseded.version == 2
 
         tombstoned = client.tombstone_relation(
-            RelationTombstoneRequest(RELATION_ID, 2, "merged duplicate", _rid())
-        )
+            RelationTombstoneRequest(RELATION_ID, 2, "merged duplicate")
+        ).value
         assert tombstoned.tombstoned_at_unix_nanos == 999
 
         paths = client.traverse_relations(
-            RelationTraverseRequest(ENTITY_ID, ["collaborated_with"], 2, 3, 100, 0, False, _rid())
-        )
+            RelationTraverseRequest(
+                ENTITY_ID,
+                ["collaborated_with"],
+                ["collaborate"],
+                2,
+                3,
+                100,
+                ValidityFilterAsOf(7),
+                False,
+                False,
+            )
+        ).value
         assert len(paths) == 2  # two streamed frames flattened
         assert paths[0].steps[0].from_ == ENTITY_ID
 
-        explained = client.query_explain(QueryExplainRequest(_query_request()))
+        explained = client.query_explain(QueryExplainRequest(_query_request())).value
         assert explained.plan_text == "SCAN semantic"
 
-        traced = client.query_trace(QueryTraceRequest(_query_request()))
+        traced = client.query_trace(QueryTraceRequest(_query_request())).value
         assert traced.total_latency_ms == 2.5
 
         client.close()

@@ -44,22 +44,23 @@ describe.skipIf(T === null)("plan and reason (integration)", () => {
   it("plans between two memories", async () => {
     const { client } = await connectFresh(t);
     try {
-      const start = (await client.encode(new EncodeBuilder("Start: I am in Paris.").build()))
+      const start = (await client.encode(new EncodeBuilder("Start: I am in Paris.").build())).value
         .memoryId;
       const goal = (await client.encode(new EncodeBuilder("Goal: I want to reach Rome.").build()))
-        .memoryId;
+        .value.memoryId;
 
-      const steps = await client.plan({
-        start: { kind: "ByMemoryId", memoryId: start },
-        goal: { kind: "ByMemoryId", memoryId: goal },
-        budget: BUDGET,
-        strategyHint: PlanStrategy.Auto,
-        sessionFilter: null,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const steps = (
+        await client.plan({
+          start: { kind: "ByMemoryId", memoryId: start },
+          goal: { kind: "ByMemoryId", memoryId: goal },
+          budget: BUDGET,
+          strategyHint: PlanStrategy.Auto,
+          sessionFilter: null,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
 
       // A path may or may not exist between two unlinked memories; either way
       // the server answers with a well-formed step list rather than erroring.
@@ -76,19 +77,20 @@ describe.skipIf(T === null)("plan and reason (integration)", () => {
     try {
       const start = (
         await client.encode(new EncodeBuilder("The project kicked off in January.").build())
-      ).memoryId;
+      ).value.memoryId;
 
-      const steps = await client.plan({
-        start: { kind: "ByMemoryId", memoryId: start },
-        goal: { kind: "ByText", text: "the project shipped" },
-        budget: BUDGET,
-        strategyHint: PlanStrategy.AStar,
-        sessionFilter: null,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const steps = (
+        await client.plan({
+          start: { kind: "ByMemoryId", memoryId: start },
+          goal: { kind: "ByText", text: "the project shipped" },
+          budget: BUDGET,
+          strategyHint: PlanStrategy.AStar,
+          sessionFilter: null,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
 
       steps.forEach((step, i) => {
         expect(step.stepIndex, "steps are contiguously indexed").toBe(i);
@@ -101,18 +103,19 @@ describe.skipIf(T === null)("plan and reason (integration)", () => {
   it("reasons from a text observation, honoring the inference cap", async () => {
     const { client } = await connectFresh(t);
     try {
-      const inferences = await client.reason({
-        observation: { kind: "ByText", text: "the lights are off" },
-        depth: 4,
-        confidenceThreshold: 0.6,
-        sessionFilter: null,
-        maxInferences: MAX_INFERENCES,
-        budgetWallTimeMs: 2_000,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const inferences = (
+        await client.reason({
+          observation: { kind: "ByText", text: "the lights are off" },
+          depth: 4,
+          confidenceThreshold: 0.6,
+          sessionFilter: null,
+          maxInferences: MAX_INFERENCES,
+          budgetWallTimeMs: 2_000,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
 
       expect(inferences.length, "server must honor the maxInferences cap").toBeLessThanOrEqual(
         MAX_INFERENCES,
@@ -127,20 +130,21 @@ describe.skipIf(T === null)("plan and reason (integration)", () => {
     try {
       const memoryId = (
         await client.encode(new EncodeBuilder("The server room lost power at 3am.").build())
-      ).memoryId;
+      ).value.memoryId;
 
-      const inferences = await client.reason({
-        observation: { kind: "ByMemoryId", memoryId },
-        depth: 4,
-        confidenceThreshold: 0.6,
-        sessionFilter: null,
-        maxInferences: MAX_INFERENCES,
-        budgetWallTimeMs: 2_000,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const inferences = (
+        await client.reason({
+          observation: { kind: "ByMemoryId", memoryId },
+          depth: 4,
+          confidenceThreshold: 0.6,
+          sessionFilter: null,
+          maxInferences: MAX_INFERENCES,
+          budgetWallTimeMs: 2_000,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
 
       expect(inferences.length).toBeLessThanOrEqual(MAX_INFERENCES);
       inferences.forEach((step, i) => {

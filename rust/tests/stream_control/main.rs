@@ -8,6 +8,9 @@
 //! their opcodes and payload shapes, which is why they assert the numeric
 //! opcode explicitly rather than trusting the enum.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
@@ -36,7 +39,6 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -52,9 +54,11 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -77,16 +81,16 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema replace");
     assert_eq!(f.opcode, 0x0127, "SCHEMA_REPLACE opcode");
-    let req: SchemaReplaceRequest = from_cbor_bytes(&f.payload).expect("decode replace");
+    let req: SchemaReplaceRequest = operation::request_body(&f);
     assert_eq!(req.schema_document, "entity Person {}");
     assert!(
         req.force_drop_existing,
         "the SDK must not send force_drop_existing=false — the server rejects it"
     );
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaReplaceResp,
-        f.stream_id,
         &SchemaReplaceResponse {
             namespace: "app".to_string(),
             schema_version: 4,
@@ -136,20 +140,25 @@ async fn schema_replace_and_cancel_stream() {
         .expect("connect");
 
     let replaced = client
-        .replace_schema(&SchemaReplaceRequest {
-            schema_document: "entity Person {}".to_string(),
-            force_drop_existing: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A replace narrows exactly the scope it names; the base is what
-            // this fixture's canned server answers for.
-            scope: SchemaScope::Namespace,
-        })
+        .replace_schema(
+            &SchemaReplaceRequest {
+                schema_document: "entity Person {}".to_string(),
+                force_drop_existing: true,
+                act_as: None,
+                // A replace narrows exactly the scope it names; the base is what
+                // this fixture's canned server answers for.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("replace_schema");
-    assert_eq!(replaced.schema_version, 4);
+    assert_eq!(replaced.value.schema_version, 4);
     assert_eq!(
-        replaced.dropped_count, 129,
+        replaced.value.dropped_count, 129,
         "dropped_count is the whole point of the verb — it is how a caller \
          learns how much the swap destroyed"
     );

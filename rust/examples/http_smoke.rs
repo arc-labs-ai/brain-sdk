@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!(
         "recall       {} -> {}",
-        rec.answer_kind,
+        rec.shape,
         rec.memories.first().map_or("-", |m| m.text.as_str())
     );
 

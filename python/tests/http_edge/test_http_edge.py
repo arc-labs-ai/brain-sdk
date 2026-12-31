@@ -59,7 +59,7 @@ def test_edge_memory_lifecycle() -> None:
         assert isinstance(recalled.memories, list)
 
         page = client.memory_list(limit=100)
-        assert any(item.memory_id == encoded.memory_id for item in page.items)
+        assert any(item.memory_id == encoded.memory_id for item in page.data)
     finally:
         forgotten = client.forget(encoded.memory_id)
         assert forgotten.memory_id == encoded.memory_id

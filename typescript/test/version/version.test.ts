@@ -12,7 +12,7 @@
  * Reading it would need `node:module` or a JSON import attribute, and both
  * would undo the work that makes the HTTP tier loadable off Node (see
  * `test/http-standalone`). Instead `release-please-config.json` lists
- * `typescript/src/index.ts` in `extra-files`, so a release rewrites the
+ * `typescript/src/version.ts` in `extra-files`, so a release rewrites the
  * annotated line the same way it rewrites `package.json`, and this file is
  * what fails if the two ever come apart again.
  *
@@ -45,7 +45,7 @@ describe("SDK_VERSION", () => {
     // Without the marker the release bumps `package.json` alone and the test
     // above starts failing on the release commit, which is the worst place to
     // find out.
-    const src = readFileSync(join(ROOT, "src", "index.ts"), "utf8");
+    const src = readFileSync(join(ROOT, "src", "version.ts"), "utf8");
     expect(src).toMatch(/export const SDK_VERSION = "[^"]+"; \/\/ x-release-please-version/);
   });
 

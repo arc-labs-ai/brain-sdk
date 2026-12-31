@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import socket
 import threading
+import uuid
+
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -59,7 +61,6 @@ def _serve_graph(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -134,7 +135,7 @@ def _serve_graph(sock: socket.socket) -> None:
         sock,
         Opcode.SCHEMA_UPLOAD_RESP,
         f.stream_id,
-        encode_payload(SchemaUploadResponse("people", 2, [], True, [])),
+        encode_payload(SchemaUploadResponse("people", 2, [])),
     )
 
     # MATERIALIZE_PROCEDURAL.
@@ -173,7 +174,6 @@ def _spawn(handler) -> tuple[str, int, threading.Thread, socket.socket]:
 
 
 def _rid() -> bytes:
-    import uuid
 
     return uuid.uuid4().bytes
 
@@ -190,9 +190,8 @@ def test_typed_graph_verbs_round_trip() -> None:
                 aliases=["Ada"],
                 attributes_blob=[],
                 session_id=0,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert entity.entity_id == ENTITY_ID
 
         statement = client.create_statement(
@@ -209,9 +208,8 @@ def test_typed_graph_verbs_round_trip() -> None:
                 event_at_unix_nanos=0,
                 schema_version=1,
                 session_id=0,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert statement.statement_id == STATEMENT_ID
         assert statement.chain_root == STATEMENT_ID
 
@@ -227,21 +225,17 @@ def test_typed_graph_verbs_round_trip() -> None:
                 valid_from_unix_nanos=0,
                 valid_to_unix_nanos=(1 << 64) - 1,
                 session_id=0,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert relation.relation_id == RELATION_ID
 
         schema = client.upload_schema(
             SchemaUploadRequest(
                 schema_document="entity Person {}",
                 dry_run=True,
-                allow_breaking=False,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert schema.namespace == "people"
-        assert schema.backward_compatible
 
         proc = client.materialize_procedural(
             MaterializeProceduralRequest(
@@ -250,9 +244,8 @@ def test_typed_graph_verbs_round_trip() -> None:
                 top_k=3,
                 min_confidence=0.5,
                 categories=["style"],
-                request_id=_rid(),
             )
-        )
+        ).value
         assert proc.statement_ids == [STATEMENT_ID]
         assert not proc.trimmed_by_budget
 

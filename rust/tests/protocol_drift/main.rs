@@ -180,29 +180,7 @@ fn sdk_types() -> Types {
 
 #[test]
 fn shared_wire_types_agree_with_brain_protocol() {
-    // Differences that are correct. Keep the reason with the entry.
-    //
-    // `ErrorCodeWire::Unknown` is an SDK-ONLY catch-all and must stay one.
-    // Decoding is total here on purpose: a code this build does not know maps
-    // to `Unknown` rather than failing the frame, so an ERROR frame from a
-    // newer server is still readable. Without it a single unrecognised code
-    // made the whole frame undecodable and the client reported a parse
-    // failure instead of the server's actual error — and the other two SDKs
-    // never had that problem. The server has no reason to declare a variant
-    // that only a client uses.
-    //
-    // `ErrorCategoryWire::Unknown` is the same catch-all, for the same
-    // reason, and was missing for far longer. The category derived a bare
-    // `Deserialize_repr`, so a category outside the server's dense range
-    // failed the WHOLE ERROR payload — message, code and retry hint with it —
-    // and the caller was told "malformed response" instead of what actually
-    // broke. The server added `OperatorIntervention = 9` and will add more;
-    // a client must be able to receive a category it does not know without
-    // losing the frame.
-    const SDK_ONLY: &[(&str, &str)] = &[
-        ("ErrorCodeWire", "Unknown"),
-        ("ErrorCategoryWire", "Unknown"),
-    ];
+    const SDK_ONLY: &[(&str, &str)] = &[];
 
     let Some(server) = server_types() else {
         eprintln!(

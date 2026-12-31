@@ -12,6 +12,7 @@ import threading
 import time
 
 import pytest
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import (
     Auth,
@@ -22,10 +23,9 @@ from brain_db_sdk import (
     MuxConnection,
     ProtocolError,
     RecallBuilder,
-    new_id,
 )
 from brain_db_sdk.errors import ConnectionClosed
-from brain_db_sdk.transport import read_frame, write_frame
+from brain_db_sdk.wire.envelope import CallOptions, decode_response, encode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -69,7 +69,7 @@ def _response(req: EncodeRequest, space_id: bytes) -> EncodeResponse:
         space_id=space_id,
         session_id=req.session_id,
         kind=MemoryKind.SEMANTIC,
-        created_at_unix_nanos=1,
+        ingested_at=1,
         edges_out_count=0,
         embedding_model_fp=b"\x00" * 16,
         pending_stages=[],
@@ -81,9 +81,8 @@ def _request(session_id: int) -> EncodeRequest:
     return EncodeRequest(
         text=f"memory {session_id}",
         session_id=session_id,
-        request_id=new_id(),
         txn_id=None,
-        occurred_at_unix_nanos=None,
+        source_context=None,
     )
 
 
@@ -94,7 +93,6 @@ def _serve_two_concurrent(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -165,23 +163,24 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
     try:
         hello = HelloPayload(
             client_id="mux-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
-        conn, outcome = MuxConnection.connect(host, port, hello, auth)
-        assert outcome.welcome.chosen_version == 1
+        conn, _outcome = MuxConnection.connect(host, port, hello, auth)
 
         results: dict[int, EncodeResponse] = {}
 
         def do(session_id: int) -> None:
-            frame = conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(session_id)))
-            results[session_id] = decode_payload(EncodeResponse, frame.payload)
+            frame = conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(
+                    Opcode.ENCODE_REQ, encode_payload(_request(session_id)), CallOptions()
+                ),
+            )
+            results[session_id] = decode_payload(EncodeResponse, decode_response(frame.payload)[1])
 
         t1 = threading.Thread(target=do, args=(100,))
         t2 = threading.Thread(target=do, args=(200,))
@@ -213,7 +212,6 @@ def _serve_quiet_request(
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -258,11 +256,8 @@ def test_idle_watchdog_wakes_waiter_with_idle_timeout_reason() -> None:
     try:
         hello = HelloPayload(
             client_id="idle-watchdog-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -270,7 +265,11 @@ def test_idle_watchdog_wakes_waiter_with_idle_timeout_reason() -> None:
         conn, _outcome = MuxConnection.connect(host, port, hello, auth, request_timeout=None)
         try:
             with pytest.raises(ConnectionClosed, match=r"^connection idle timeout$"):
-                conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(1)), timeout=10)
+                conn.request_one(
+                    Opcode.ENCODE_REQ,
+                    encode_request(Opcode.ENCODE_REQ, encode_payload(_request(1)), CallOptions()),
+                    timeout=10,
+                )
             assert conn.is_closed()
         finally:
             release.set()
@@ -285,14 +284,13 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
     host, port, server_thread, listener = _spawn(
         lambda sock: _serve_quiet_request(sock, 0, release)
     )
+    conn = None
+    waiter = None
     try:
         hello = HelloPayload(
             client_id="idle-watchdog-disabled-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -302,7 +300,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
 
         def wait_for_request() -> None:
             try:
-                conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(2)))
+                conn.request_one(
+                    Opcode.ENCODE_REQ,
+                    encode_request(Opcode.ENCODE_REQ, encode_payload(_request(2)), CallOptions()),
+                )
             except Exception as exc:  # noqa: BLE001 - client close ends the probe
                 result["error"] = exc
 
@@ -313,8 +314,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
         assert not conn.is_closed()
     finally:
         release.set()
-        conn.close()
-        waiter.join(timeout=5)
+        if conn is not None:
+            conn.close()
+        if waiter is not None and waiter.ident is not None:
+            waiter.join(timeout=5)
         server_thread.join(timeout=5)
         listener.close()
 
@@ -332,7 +335,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
 
 from brain_db_sdk.wire.types import (
     EventType,
+    LifecycleEvent,
+    LifecycleState,
     SubscribeRequest,
+    SubscriptionCursor,
     SubscriptionEvent,
     SubscriptionFilter,
     UnsubscribeRequest,
@@ -342,7 +348,7 @@ from brain_db_sdk.wire.types import (
 
 def _sample_event(lsn: int) -> SubscriptionEvent:
     return SubscriptionEvent(
-        event_type=EventType.ENCODED,
+        event_type=EventType.LIFECYCLE,
         memory_id=lsn,
         session_id=1,
         text=f"event {lsn}",
@@ -352,9 +358,9 @@ def _sample_event(lsn: int) -> SubscriptionEvent:
         lsn=lsn,
         graph_payload=None,
         edge_payload=None,
-        stage_kind=None,
-        stage_outcome=None,
-        stage_payload=None,
+        journal=LifecycleEvent(
+            SubscriptionCursor(bytes(16), lsn), lsn, 0, 1, LifecycleState("accepted")
+        ),
     )
 
 
@@ -365,7 +371,6 @@ def _serve_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -426,7 +431,11 @@ def _serve_subscription(sock: socket.socket) -> None:
         sock,
         Opcode.UNSUBSCRIBE_RESP,
         f.stream_id,
-        encode_payload(UnsubscribeResponse(target_stream_id=sub_stream, final_lsn=2)),
+        encode_payload(
+            UnsubscribeResponse(
+                target_stream_id=sub_stream, final_cursor=SubscriptionCursor(bytes(16), 2)
+            )
+        ),
     )
 
     terminator = Frame(
@@ -448,17 +457,13 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
-        conn, outcome = MuxConnection.connect(host, port, hello, auth)
-        assert outcome.welcome.chosen_version == 1
+        conn, _outcome = MuxConnection.connect(host, port, hello, auth)
 
         sub = conn.subscribe(
             SubscribeRequest(
@@ -466,10 +471,11 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
 
         # The subscription occupies exactly one route while live.
         assert conn.route_count() == 1
@@ -480,12 +486,14 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
         assert e1 is not None and e1.lsn == 1
         e2 = sub.next()
         assert e2 is not None and e2.lsn == 2
-        assert sub.last_lsn == 2, "the handle carries the resume cursor"
+        assert sub.last_cursor == SubscriptionCursor(bytes(16), 2), (
+            "the handle carries the resume cursor"
+        )
 
         # Clean teardown: UNSUBSCRIBE on a fresh stream; server EOS-closes the
         # subscription stream in response.
-        resp = sub.unsubscribe()
-        assert resp.final_lsn == 2
+        resp = sub.unsubscribe().value
+        assert resp.final_cursor == SubscriptionCursor(bytes(16), 2)
 
         # The terminating EOS event ends the stream.
         assert sub.next() is None
@@ -509,7 +517,6 @@ def _serve_quiet_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -557,11 +564,8 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -573,10 +577,11 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
         # A feed is quiet by design, so the request deadline has no business here.
         event = sub.next()
         assert event is not None and event.lsn == 1
@@ -592,7 +597,6 @@ def _serve_cut_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -637,11 +641,8 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -653,15 +654,16 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
         event = sub.next()
         assert event is not None and event.lsn == 1
         with pytest.raises(ConnectionClosed):
             sub.next()
-        assert sub.last_lsn == 1
+        assert sub.last_cursor == SubscriptionCursor(bytes(16), 1)
         conn.close()
     finally:
         listener.close()
@@ -682,7 +684,6 @@ def _serve_keepalive(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -734,11 +735,8 @@ def test_server_ping_is_answered_with_client_pong() -> None:
     try:
         hello = HelloPayload(
             client_id="keepalive-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -785,7 +783,6 @@ def _serve_handshake_only(sock: socket.socket) -> None:
         encode_payload(
             WelcomePayload(
                 server_id="mock-brain",
-                chosen_version=1,
                 connection_id=b"\xab" * 16,
                 capabilities=hello.capabilities,
                 server_features=ServerFeatures(
@@ -829,11 +826,8 @@ def test_a_payload_over_the_negotiated_limit_is_refused_locally() -> None:
     try:
         hello = HelloPayload(
             client_id="limit-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -904,11 +898,8 @@ def test_a_per_request_deadline_overrides_the_connection_default() -> None:
     try:
         hello = HelloPayload(
             client_id="deadline-test",
-            supported_versions=[1],
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            protocol_version=1,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -916,11 +907,18 @@ def test_a_per_request_deadline_overrides_the_connection_default() -> None:
         conn, _outcome = MuxConnection.connect(host, port, hello, auth, request_timeout=_FLAT)
 
         with pytest.raises(BrainTimeout) as default_timeout:
-            conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(1)))
+            conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(Opcode.ENCODE_REQ, encode_payload(_request(1)), CallOptions()),
+            )
         assert default_timeout.value.timeout == _FLAT
 
         with pytest.raises(BrainTimeout) as overridden:
-            conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(2)), _DERIVED)
+            conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(Opcode.ENCODE_REQ, encode_payload(_request(2)), CallOptions()),
+                _DERIVED,
+            )
         assert overridden.value.timeout == _DERIVED
 
         conn.close()

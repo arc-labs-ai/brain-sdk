@@ -50,17 +50,20 @@ EXPECTED_CALLABLES = [
     "ConnectionClosed",
     "ProtocolError",
     "ServerError",
-    "VersionMismatch",
     "ActAsDenied",
+    "LlmCredentialBaseUrlKeyRequired",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
     # Retry.
     "RetryPolicy",
     "with_retry",
     "is_retryable",
     # Ids.
-    "new_id",
     "derive_space_id",
+    "memory_id_bytes",
+    "memory_id_from_bytes",
     # HTTP tier.
     "BrainHttpClient",
     "BrainHttpError",
@@ -87,6 +90,7 @@ def test_the_credential_errors_are_the_ones_the_client_raises() -> None:
 
     assert entry.LlmCredentialMissing is errors.LlmCredentialMissing
     assert entry.LlmCredentialUnavailable is errors.LlmCredentialUnavailable
+    assert entry.LlmCredentialBaseUrlKeyRequired is errors.LlmCredentialBaseUrlKeyRequired
     # Both are catchable as the base error, which is how a caller that does
     # not care about the distinction writes the handler.
     assert issubclass(entry.LlmCredentialMissing, entry.ServerError)
@@ -106,7 +110,7 @@ def test_it_retries_through_the_exported_combinator() -> None:
     # the wrong module would still be callable.
     calls = {"n": 0}
 
-    def flaky() -> str:
+    def flaky(_options) -> str:
         calls["n"] += 1
         if calls["n"] < 3:
             raise ConnectionError("socket died")
@@ -120,7 +124,7 @@ def test_it_retries_through_the_exported_combinator() -> None:
 def test_it_gives_up_on_a_non_retryable_error_without_rerunning() -> None:
     calls = {"n": 0}
 
-    def broken() -> str:
+    def broken(_options) -> str:
         calls["n"] += 1
         raise TypeError("a bug, not a blip")
 
@@ -147,7 +151,8 @@ def test_the_http_entry_re_exports_every_contract_type_it_defines() -> None:
 
     Comparing the two lists here keeps the decision explicit and the drift
     impossible: the list stays hand-written, and omitting a name from it fails
-    this rather than a caller's import.
+    this rather than a caller's import. A class whose name starts with an
+    underscore is module-internal and not part of the surface.
     """
     import ast
     import pathlib
@@ -155,7 +160,11 @@ def test_the_http_entry_re_exports_every_contract_type_it_defines() -> None:
     from brain_db_sdk.http import types as http_types
 
     source = pathlib.Path(http_types.__file__).read_text()
-    defined = {node.name for node in ast.parse(source).body if isinstance(node, ast.ClassDef)}
+    defined = {
+        node.name
+        for node in ast.parse(source).body
+        if isinstance(node, ast.ClassDef) and not node.name.startswith("_")
+    }
     assert len(defined) > 50, (
         f"parsed only {len(defined)} contract types — the parse, not the surface, is what broke"
     )
