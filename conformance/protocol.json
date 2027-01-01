@@ -1076,7 +1076,10 @@
      "name": "Deadline"
     },
     {
-     "name": "Provider"
+     "name": "ProviderRefused",
+     "serde": {
+      "rename": "provider"
+     }
     },
     {
      "name": "Unavailable"
@@ -1500,7 +1503,10 @@
      "name": "Deadline"
     },
     {
-     "name": "Provider"
+     "name": "Unavailable",
+     "serde": {
+      "rename": "provider"
+     }
     },
     {
      "name": "InvalidOutput"
@@ -6655,6 +6661,10 @@
     {
      "discriminant": 4,
      "name": "LaneDeclined"
+    },
+    {
+     "discriminant": 5,
+     "name": "SetIncomplete"
     }
    ]
   },
@@ -21741,6 +21751,16 @@
    "serde": {
     "transparent": true
    }
+  },
+  "SetsFit": {
+   "fields": [
+    {
+     "name": "short",
+     "serde": {},
+     "type": "Vec<[u8; 16]>"
+    }
+   ],
+   "serde": {}
   },
   "SimilarityFilter": {
    "fields": [

@@ -1952,8 +1952,8 @@ pub struct RecallResponseFrame {
     /// Whether every memory the answer's claims cite is present in
     /// [`Self::memories`].
     ///
-    /// False when a filter, the token budget, the diversity penalty or a
-    /// declining lane removed a row the cell cites — *"this is true and I
+    /// False when a filter, `exclude`, the token budget, the diversity penalty
+    /// or a declining lane removed a row the cell cites — *"this is true and I
     /// could not show you why"*. The shape never moves because of it. For
     /// `Passages` the candidate set is itself the evidence, so any drop makes
     /// it false; for `Scalar` the count runs over the complete filter set, so
@@ -2768,9 +2768,18 @@ pub enum RecallTraceDropReason {
     /// A lane declined, timed out or failed, so the row never entered the
     /// candidate set.
     LaneDeclined = 4,
+    /// A set the answer lists is not whole: its listing is short of the
+    /// members and occurrences it counts (the read's budget or deadline, or
+    /// the response payload, stopped it), or a member's identity is not yet
+    /// known. The gap's item is the set's holder entity.
+    SetIncomplete = 5,
 }
 
-/// One row the answer cites that the caller did not receive.
+/// One row the answer cites that the caller did not receive, or one set it
+/// lists that is not whole ([`RecallTraceDropReason::SetIncomplete`]). A gap
+/// always makes the frame's `evidence_complete` false; `evidence_complete` can
+/// also be false with no gap, when the required read did not finish or the
+/// checked answer was stopped (visible in `checked_answer`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceGap {
     pub item: RecallTraceDroppedId,

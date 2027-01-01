@@ -12,7 +12,13 @@ from brain_db_sdk.http import (
     VectorPath,
     VectorRegime,
 )
-from brain_db_sdk.http.types import RecallResult, RecallTrace, RecallTraceSpaceRead
+from brain_db_sdk.http.names import DropReason
+from brain_db_sdk.http.types import (
+    RecallResult,
+    RecallTrace,
+    RecallTraceGap,
+    RecallTraceSpaceRead,
+)
 
 U64_MAX = (1 << 64) - 1
 U32_MAX = (1 << 32) - 1
@@ -571,3 +577,17 @@ def test_disk_ivf_work_refuses_malformed_counters_and_probe_metadata() -> None:
         for invalid in invalid_values:
             with pytest.raises(ValueError, match=r"disk_ivf|invalid response name"):
                 RecallTraceSpaceRead.from_dict({**read, "disk_ivf": {**work, field: invalid}})
+
+
+def test_drop_reason_declares_an_incomplete_set() -> None:
+    assert "set_incomplete" in get_args(DropReason)
+
+
+def test_an_incomplete_set_gap_names_the_sets_holder_entity() -> None:
+    holder = "11111111-1111-1111-1111-111111111111"
+    gap = RecallTraceGap.from_dict(
+        {"item": {"kind": "entity", "id": holder}, "reason": "set_incomplete"}
+    )
+    assert gap.reason == "set_incomplete"
+    assert gap.item.kind == "entity"
+    assert gap.item.id == holder

@@ -247,7 +247,9 @@ ResolutionOutcome = Literal[
     "displaced_multi_valued",
     "unknown",
 ]
-DropReason = Literal["filter", "exclude", "budget", "diversity", "lane_declined", "unknown"]
+DropReason = Literal[
+    "filter", "exclude", "budget", "diversity", "lane_declined", "set_incomplete", "unknown"
+]
 SchemaDeclKind = Literal["entity_type", "predicate", "relation_type", "unknown"]
 
 

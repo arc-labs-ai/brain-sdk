@@ -389,6 +389,7 @@ const DROP_REASON = names<DropReason>({
   budget: true,
   diversity: true,
   lane_declined: true,
+  set_incomplete: true,
 });
 
 const RECALL_CLAIM: NameSpec = {
