@@ -3,7 +3,7 @@ protocol.json vendored from arc-labs-ai/brain-db
 Extracted from crates/brain-protocol/src and the transitive field references
 resolved in crates/brain-core/src, both at the committed revision below.
 
-commit: 2bf42d7d14d4a59c84a4119ad81c21fd9682e885
+commit: 677637bc3a87228d77839feaecfbb2584b547af5
 date: 2027-01-02
 protocol.json sha256: 38ee94ff137ea30dd4e646a2880b45e26169a64adea832515398f5cc17aa4468
 
