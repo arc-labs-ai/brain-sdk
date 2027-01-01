@@ -2776,8 +2776,10 @@ pub enum RecallTraceDropReason {
 }
 
 /// One row the answer cites that the caller did not receive, or one set it
-/// lists that is not whole ([`RecallTraceDropReason::SetIncomplete`]). A traced
-/// recall's `gaps` is empty exactly when its evidence is complete.
+/// lists that is not whole ([`RecallTraceDropReason::SetIncomplete`]). A gap
+/// always makes the frame's `evidence_complete` false; `evidence_complete` can
+/// also be false with no gap, when the required read did not finish or the
+/// checked answer was stopped (visible in `checked_answer`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceGap {
     pub item: RecallTraceDroppedId,

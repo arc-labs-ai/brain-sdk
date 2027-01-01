@@ -7140,8 +7140,10 @@ class RecallTraceDropReason:
 @dataclass
 class RecallTraceGap:
     """One row the answer cites that the caller did not receive, or one set it
-    lists that is not whole (``RecallTraceDropReason.SET_INCOMPLETE``). A traced
-    recall's ``gaps`` is empty exactly when its evidence is complete."""
+    lists that is not whole (``RecallTraceDropReason.SET_INCOMPLETE``). A gap
+    always makes the frame's ``evidence_complete`` false; ``evidence_complete``
+    can also be false with no gap, when the required read did not finish or the
+    checked answer was stopped (visible in ``checked_answer``)."""
 
     item: RecallTraceDroppedId
     # A ``RecallTraceDropReason`` discriminant, and None when no stage

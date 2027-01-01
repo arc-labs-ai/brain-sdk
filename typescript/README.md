@@ -159,10 +159,12 @@ fields are decided by a cell-index lookup before retrieval runs, so every frame
 of one recall carries them identically and the last frame's are all of them.
 
 `evidenceComplete === false` means *this is true and I could not show you why*:
-a filter, the token budget or the diversity penalty dropped a memory the
-answer's claims cite, a lane declined, or a set the answer lists is not whole.
-A traced recall names each one in `trace.resolution.gaps`, which is empty
-exactly when `evidenceComplete` is true. It never moves the shape.
+the required read did not finish, the checked answer was stopped (visible in
+`checkedAnswer`), or a gap names missing evidence — a filter, the token budget,
+the diversity penalty or a declining lane dropped a memory the answer's claims
+cite, or a set the answer lists is not whole. A traced recall lists each gap in
+`trace.resolution.gaps`; a gap always makes `evidenceComplete` false, but it can
+be false with no gap. It never moves the shape.
 
 Each `ClaimView` carries a `tier` — `0` Reported, `1` Observed, `2` Asserted,
 `3` Curated — and a `confidence` that is reported and decides nothing. Tier is

@@ -128,10 +128,12 @@ was not embedded and the answer comes from term, entity and structured matches
 only; `None` means the recall ran whole. `RecallAnswer::from_frames` is the
 same drain over frames you already hold. The rest — `shape_disposition`, `empty_reason`,
 `emptied_by_state`, `cell`, `claims_next_cursor`, and `evidence_complete`
-(false when a filter or budget dropped a memory the answer cites, a lane
-declined, or a set the answer lists is not whole: *this is true and I could not
-show you why*; a traced recall's `resolution.gaps` names each one and is empty
-exactly when it is true) — is on the streamed frames, so reach for
+(true exactly when the required read finished, the checked answer was not
+stopped, and no gap names missing evidence — a filter, the budget, the
+diversity penalty or a declining lane dropped no cited memory, and every listed
+set is whole: *this is true and I could not show you why*; a traced recall's
+`resolution.gaps` lists each gap, and a gap always makes it false, while a
+stopped checked answer shows in `checked_answer` with no gap) — is on the streamed frames, so reach for
 `recall_frames()` when you need them.
 
 Attach native provenance with `EncodeBuilder::source_context`. `created_at`

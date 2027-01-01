@@ -8275,8 +8275,10 @@ export enum RecallTraceDropReason {
 }
 
 /** One row the answer cites that the caller did not receive, or one set it
- * lists that is not whole ([[RecallTraceDropReason.SetIncomplete]]). A traced
- * recall's `gaps` is empty exactly when its evidence is complete. */
+ * lists that is not whole ([[RecallTraceDropReason.SetIncomplete]]). A gap
+ * always makes the frame's `evidenceComplete` false; `evidenceComplete` can
+ * also be false with no gap, when the required read did not finish or the
+ * checked answer was stopped (visible in `checkedAnswer`). */
 export interface RecallTraceGap {
   item: RecallTraceDroppedId;
   /** `null` when no stage recorded the removal: the lanes never surfaced the
