@@ -13,8 +13,10 @@ import { decodeResponse } from "../../src/wire/envelope.js";
 import {
   decodeRecallResponse,
   encodeRecallResponse,
+  RankedItemKindWire,
   RecallDegradedWire,
   RecallTraceCoverage,
+  RecallTraceDropReason,
   RecallTraceIvfCacheTemperature,
   RecallTraceReadStrategy,
   type RecallTraceSpaceRead,
@@ -303,5 +305,46 @@ describe("planned space read", () => {
     const rows = rawWithPlan(null);
     firstRead(rows).rows_visited = 1n << 64n;
     expect(() => decodeRecallResponse(rewire(rows))).toThrow("expected an unsigned 64-bit integer");
+  });
+});
+
+describe("recall trace gap reasons", () => {
+  const holder = 0x2222_2222_2222_2222_2222_2222_2222_2222n;
+
+  function rawWithGap(reason: number): Raw {
+    const frame = raw(traceCorpus);
+    (frame.trace as Raw).resolution = {
+      outcome: 0,
+      gaps: [{ item: { kind: RankedItemKindWire.Entity, id: holder }, reason }],
+    };
+    return frame;
+  }
+
+  it("names every engine reason with its discriminant", () => {
+    const variants = manifest.enums.RecallTraceDropReason!.variants;
+    expect(variants.map((v) => v.name)).toContain("SetIncomplete");
+    for (const { name, discriminant } of variants) {
+      expect(RecallTraceDropReason[discriminant]).toBe(name);
+    }
+    expect(RecallTraceDropReason.SetIncomplete).toBe(5);
+  });
+
+  it("decodes and re-encodes an incomplete set named by its holder entity", () => {
+    const decoded = decodeRecallResponse(rewire(rawWithGap(5)));
+    expect(decoded.trace!.resolution.gaps).toEqual([
+      {
+        item: { kind: RankedItemKindWire.Entity, id: holder },
+        reason: RecallTraceDropReason.SetIncomplete,
+      },
+    ]);
+    const gap = (
+      ((raw(encodeRecallResponse(decoded)).trace as Raw).resolution as Raw).gaps as Raw[]
+    )[0]!;
+    expect(gap.reason).toBe(5);
+    expect((gap.item as Raw).kind).toBe(RankedItemKindWire.Entity);
+  });
+
+  it("refuses a reason the engine does not declare", () => {
+    expect(() => decodeRecallResponse(rewire(rawWithGap(6)))).toThrow("unknown enum discriminant");
   });
 });

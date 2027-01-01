@@ -351,6 +351,7 @@ export type DropReason =
   | "budget"
   | "diversity"
   | "lane_declined"
+  | "set_incomplete"
   | "unknown";
 /** What kind of schema declaration a receipt names. */
 export type SchemaDeclKind = "entity_type" | "predicate" | "relation_type" | "unknown";
