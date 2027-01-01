@@ -160,9 +160,9 @@ of one recall carries them identically and the last frame's are all of them.
 
 `evidenceComplete === false` means *this is true and I could not show you why*:
 the required read did not finish, the checked answer was stopped (visible in
-`checkedAnswer`), or a gap names missing evidence — a filter, the token budget,
-the diversity penalty or a declining lane dropped a memory the answer's claims
-cite, or a set the answer lists is not whole. A traced recall lists each gap in
+`checkedAnswer`), or a gap names missing evidence — a filter, `exclude`, the
+token budget, the diversity penalty or a declining lane dropped a memory the
+answer's claims cite, or a set the answer lists is not whole. A traced recall lists each gap in
 `trace.resolution.gaps`; a gap always makes `evidenceComplete` false, but it can
 be false with no gap. It never moves the shape.
 

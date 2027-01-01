@@ -1952,8 +1952,8 @@ pub struct RecallResponseFrame {
     /// Whether every memory the answer's claims cite is present in
     /// [`Self::memories`].
     ///
-    /// False when a filter, the token budget, the diversity penalty or a
-    /// declining lane removed a row the cell cites — *"this is true and I
+    /// False when a filter, `exclude`, the token budget, the diversity penalty
+    /// or a declining lane removed a row the cell cites — *"this is true and I
     /// could not show you why"*. The shape never moves because of it. For
     /// `Passages` the candidate set is itself the evidence, so any drop makes
     /// it false; for `Scalar` the count runs over the complete filter set, so
