@@ -29,6 +29,19 @@ Pending release. The version is not settled yet — see
 * a caller that matched any of the thirteen removed codes should match `ErrorCodeWire::InvalidArgument` instead; the server reports those conditions under it
 * a match over `ErrorCategoryWire` needs arms for `OperatorIntervention` and `Unknown`; treat both as not retryable, which is already what `BrainError::is_retryable` does
 
+## [0.4.7](https://github.com/arc-labs-ai/brain-sdk/compare/v0.4.6...v0.4.7) (2027-01-01)
+
+
+### Features
+
+* recall trace gap reason SetIncomplete (5) ([da031d1](https://github.com/arc-labs-ai/brain-sdk/commit/da031d1a8570a312ab672f1c8f02363003e5ddc6))
+* recall trace gap reason SetIncomplete (5) in the Rust, Python and TypeScript SDKs ([f2de1df](https://github.com/arc-labs-ai/brain-sdk/commit/f2de1df8966a0e87711e953fa89a9cdb6a07412a))
+
+
+### Chores
+
+* release 0.4.7 ([76b827a](https://github.com/arc-labs-ai/brain-sdk/commit/76b827a921703b213584bc2970564257e602f7c4))
+
 ## [0.4.6](https://github.com/arc-labs-ai/brain-sdk/compare/v0.4.5...v0.4.6) (2026-12-31)
 
 
