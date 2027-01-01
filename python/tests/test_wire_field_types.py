@@ -353,8 +353,18 @@ def test_an_optional_int_enum_field_passes_null_and_checks_the_rest() -> None:
     item = {"kind": 0, "id": 5}
     assert t.RecallTraceGap.from_map({"item": item, "reason": None}).reason is None
     assert t.RecallTraceGap.from_map({"item": item, "reason": 4}).reason == 4
-    with pytest.raises(ValueError, match="unknown RecallTraceDropReason discriminant: 5"):
-        t.RecallTraceGap.from_map({"item": item, "reason": 5})
+    with pytest.raises(ValueError, match="unknown RecallTraceDropReason discriminant: 6"):
+        t.RecallTraceGap.from_map({"item": item, "reason": 6})
+
+
+def test_an_incomplete_set_gap_names_the_sets_holder_entity() -> None:
+    holder = 0x2222_2222_2222_2222_2222_2222_2222_2222
+    wire = {"item": {"kind": 2, "id": holder}, "reason": 5}
+    gap = t.RecallTraceGap.from_map(wire)
+    assert gap.reason == t.RecallTraceDropReason.SET_INCOMPLETE
+    assert gap.item.kind == t.RankedItemKindWire.ENTITY
+    assert gap.item.id == holder
+    assert gap.to_map() == wire
 
 
 def test_a_text_enum_field_refuses_an_undeclared_variant() -> None:

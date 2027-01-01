@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::types::{
-    RecallDegradedWire, RecallResponseFrame, RecallTraceCoverage, RecallTraceIvfCacheTemperature,
+    RankedItemKindWire, RecallDegradedWire, RecallResponseFrame, RecallTraceCoverage,
+    RecallTraceDropReason, RecallTraceDroppedId, RecallTraceGap, RecallTraceIvfCacheTemperature,
     RecallTraceReadStrategy, RecallTraceSpaceRead, RecallTraceVectorPath, RecallTraceVectorPlan,
     RecallTraceVectorRegime,
 };
@@ -403,4 +404,56 @@ fn vector_path_discriminants_match_the_manifest() {
             .unwrap_or_else(|error| panic!("regime variant {variant}: {error}"));
         assert_eq!(format!("{value:?}"), variant["name"].as_str().unwrap());
     }
+}
+
+#[test]
+fn every_gap_reason_the_engine_declares_decodes_and_re_encodes() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../conformance/protocol.json")).unwrap();
+    let variants = manifest["enums"]["RecallTraceDropReason"]["variants"]
+        .as_array()
+        .expect("manifest declares RecallTraceDropReason");
+    assert_eq!(variants.len(), 6);
+    for variant in variants {
+        let raw = variant["discriminant"].as_u64().unwrap();
+        let bytes = to_cbor_bytes(&raw);
+        let value: RecallTraceDropReason = from_cbor_bytes(&bytes)
+            .unwrap_or_else(|error| panic!("gap reason variant {variant}: {error}"));
+        assert_eq!(format!("{value:?}"), variant["name"].as_str().unwrap());
+        assert_eq!(to_cbor_bytes(&value), bytes);
+    }
+    assert_eq!(
+        from_cbor_bytes::<RecallTraceDropReason>(&to_cbor_bytes(&5_u64)).unwrap(),
+        RecallTraceDropReason::SetIncomplete
+    );
+    assert!(from_cbor_bytes::<RecallTraceDropReason>(&to_cbor_bytes(&6_u64)).is_err());
+}
+
+#[test]
+fn a_traced_recall_names_an_incomplete_set_by_its_holder_entity() {
+    let holder = 0x2222_2222_2222_2222_2222_2222_2222_2222_u128;
+    let mut frame: RecallResponseFrame = from_cbor_bytes(ivf_body()).unwrap();
+    frame.trace.as_mut().unwrap().resolution.gaps = vec![RecallTraceGap {
+        item: RecallTraceDroppedId {
+            kind: RankedItemKindWire::Entity,
+            id: holder,
+        },
+        reason: Some(RecallTraceDropReason::SetIncomplete),
+    }];
+    let bytes = to_cbor_bytes(&frame);
+
+    let mut raw: Value = from_cbor_bytes(&bytes).unwrap();
+    let gaps = field(field(&mut raw, "trace"), "resolution");
+    let gap = &mut field(gaps, "gaps").as_array_mut().unwrap()[0];
+    assert_eq!(*field(gap, "reason"), uint(5));
+    assert_eq!(*field(field(gap, "item"), "kind"), uint(2));
+
+    let decoded: RecallResponseFrame = from_cbor_bytes(&bytes).unwrap();
+    let [gap] = decoded.trace.as_ref().unwrap().resolution.gaps.as_slice() else {
+        panic!("expected one gap");
+    };
+    assert_eq!(gap.reason, Some(RecallTraceDropReason::SetIncomplete));
+    assert_eq!(gap.item.kind, RankedItemKindWire::Entity);
+    assert_eq!(gap.item.id, holder);
+    assert_eq!(to_cbor_bytes(&decoded), bytes);
 }

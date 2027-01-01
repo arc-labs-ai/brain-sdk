@@ -468,6 +468,38 @@ describe("recall trace", () => {
   });
 });
 
+describe("recall trace gaps", () => {
+  it("names an incomplete set by its holder entity", async () => {
+    const holder = "11111111-1111-1111-1111-111111111111";
+    const { client } = edge({
+      shape: "passages",
+      evidence_complete: false,
+      memories: [],
+      shape_disposition: "not_declared",
+      sets: [],
+      paths: [],
+      checked_answer: null,
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+      claims: [],
+      is_final: true,
+      cumulative_count: 0,
+      trace: {
+        ...TRACE,
+        resolution: {
+          outcome: "honoured",
+          gaps: [{ item: { kind: "entity", id: holder }, reason: "set_incomplete" }],
+        },
+      },
+    });
+    const out = await client.recall({ query: "kettle", includeTrace: true });
+    expect(out.evidenceComplete).toBe(false);
+    expect(out.trace?.resolution.gaps).toEqual([
+      { item: { kind: "entity", id: holder }, reason: "set_incomplete" },
+    ]);
+  });
+});
+
 describe("receipt", () => {
   it("names its operation, stages and outcome, and carries no space", async () => {
     const receipt = {

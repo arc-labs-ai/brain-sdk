@@ -2768,9 +2768,16 @@ pub enum RecallTraceDropReason {
     /// A lane declined, timed out or failed, so the row never entered the
     /// candidate set.
     LaneDeclined = 4,
+    /// A set the answer lists is not whole: its listing is short of the
+    /// members and occurrences it counts (the read's budget or deadline, or
+    /// the response payload, stopped it), or a member's identity is not yet
+    /// known. The gap's item is the set's holder entity.
+    SetIncomplete = 5,
 }
 
-/// One row the answer cites that the caller did not receive.
+/// One row the answer cites that the caller did not receive, or one set it
+/// lists that is not whole ([`RecallTraceDropReason::SetIncomplete`]). A traced
+/// recall's `gaps` is empty exactly when its evidence is complete.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceGap {
     pub item: RecallTraceDroppedId,

@@ -2,12 +2,12 @@
 //! and retriever names.
 
 use brain_db_sdk::http::types::{
-    CreatedAt as HttpCreatedAt, DeclaredAgentView, Modality, Polarity, PremiseBasis,
+    CreatedAt as HttpCreatedAt, DeclaredAgentView, DropReason, Modality, Polarity, PremiseBasis,
     PremiseExtraction, PremiseState, PremiseUnknownReason, RecallClaimCurrency, RecallClaimKind,
     RecallClaimRelation, RecallClaimValue, RecallEntityRef, RecallMemberEvidence, RecallMemberRole,
     RecallPremiseMemory, RecallPropertyCardinality, RecallResult, RecallSetReadingKind,
-    RecallSetTruncation, RecallTraceEvidencePart, ReferenceLabelView, RetrieverName,
-    TimePoint as HttpTimePoint, TimePrecision as HttpTimePrecision,
+    RecallSetTruncation, RecallTraceEvidencePart, RecallTraceGap, ReferenceLabelView,
+    RetrieverName, TimePoint as HttpTimePoint, TimePrecision as HttpTimePrecision, TraceItemKind,
 };
 use serde_json::{json, Value};
 
@@ -841,4 +841,20 @@ fn http_recall_requires_set_names_and_tags_to_be_strings() {
             );
         }
     }
+}
+
+#[test]
+fn an_incomplete_set_gap_names_the_sets_holder_entity() {
+    let gap: RecallTraceGap = serde_json::from_value(json!({
+        "item": {"kind": "entity", "id": "11111111-1111-1111-1111-111111111111"},
+        "reason": "set_incomplete"
+    }))
+    .unwrap();
+    assert_eq!(gap.reason, Some(DropReason::SetIncomplete));
+    assert_eq!(gap.item.kind, TraceItemKind::Entity);
+    assert_eq!(gap.item.id, "11111111-1111-1111-1111-111111111111");
+    assert_eq!(
+        serde_json::to_value(DropReason::SetIncomplete).unwrap(),
+        json!("set_incomplete")
+    );
 }

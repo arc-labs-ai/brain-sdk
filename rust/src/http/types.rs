@@ -819,6 +819,11 @@ http_object! {
         Budget,
         Diversity,
         LaneDeclined,
+        /// A set the answer lists is not whole: its listing is short of the
+        /// members and occurrences it counts (the read's budget or deadline, or
+        /// the response payload, stopped it), or a member's identity is not yet
+        /// known. The gap's item is the set's holder entity.
+        SetIncomplete,
         #[serde(other)]
         Unknown,
     }
